@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ._client import GoeClient, ResponseError
+from ._plan import ChargingPlan
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
 
@@ -17,6 +18,12 @@ class Reading:
     status: ChargingStatus | None
     car_connected: bool | None
     """Whether a car is on the cable, also while the charger pretends to unplug it."""
+
+    @property
+    def plan(self) -> ChargingPlan | None:
+        """The charger's plan while it counts: with a car on the cable that is not done."""
+        counts = self.car_connected and self.status is not ChargingStatus.DONE
+        return self.state.plan if counts else None
 
 
 class Charger:

@@ -70,6 +70,63 @@ async def test_an_answer_without_values_is_told_apart(
         await client.read()
 
 
+async def test_an_answer_that_is_not_text_is_no_values(session: aiohttp.ClientSession) -> None:
+    async def bytes_only(_: web.Request) -> web.Response:
+        return web.Response(body=b'{"car": "\xff\xfe"}', content_type="application/json",
+                            charset="utf-8")
+
+    app = web.Application()
+    app.router.add_get("/api/status", bytes_only)
+    async with TestServer(app) as server:
+        with pytest.raises(ResponseError, match="not text"):
+            await GoeClient(session, server.make_url("").authority).read()
+
+
+@pytest.mark.parametrize("text", ["[" * 100_000, '{"a": ' + "9" * 5000 + "}"])
+async def test_an_answer_that_cannot_be_taken_in_is_no_values(
+    client: GoeClient, charger: SimulatedCharger, text: str
+) -> None:
+    charger.answer = (200, text)
+    with pytest.raises(ResponseError):
+        await client.read()
+
+
+async def test_numbers_that_are_none_are_not_given(
+    client: GoeClient, charger: SimulatedCharger
+) -> None:
+    charger.answer = (200, '{"a": NaN, "b": Infinity, "c": 1e999, "d": 1.5}')
+    assert await client.read() == {"a": None, "b": None, "c": None, "d": 1.5}
+
+
+@pytest.mark.parametrize("host", ["exa..mple", "a b", "[", "192.0.2.1:99999"])
+async def test_an_address_that_is_none_cannot_be_reached(
+    session: aiohttp.ClientSession, host: str
+) -> None:
+    with pytest.raises(CannotConnectError):
+        await GoeClient(session, host, timeout=1).read()
+
+
+async def test_the_plan_counts_only_with_a_car_that_is_not_done(
+    client: GoeClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client)
+    assert (await followed.update()).plan is not None
+    charger.values["wh"] = 8084
+    assert (await followed.update()).plan is None
+    charger.values |= {"wh": 0, "car": 1}
+    reading = await followed.update()
+    assert reading.state.plan is not None and reading.plan is None
+
+
+async def test_the_plan_stays_while_the_charger_pretends_to_unplug(
+    client: GoeClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client)
+    await followed.update()
+    charger.values |= {"car": 1, "modelStatus": 22}
+    assert (await followed.update()).plan is not None
+
+
 async def test_a_charger_that_lacks_a_value_is_read_all_the_same(
     client: GoeClient, charger: SimulatedCharger
 ) -> None:

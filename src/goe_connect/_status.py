@@ -63,6 +63,11 @@ class StatusTracker:
         """A tracker that has seen nothing yet."""
         self._full = False
         self._connected: bool | None = None
+        self._arrived: timedelta | None = None
+        """The charger's uptime when the car was seen to arrive; None when it was there already,
+        or has charged since."""
+        self._energy = 0.0
+        """The energy of the session at the latest reading."""
 
     @property
     def car_connected(self) -> bool | None:
@@ -73,8 +78,16 @@ class StatusTracker:
         """The status at this reading, or None when the charger does not tell its car's state."""
         car, reason = state.car, state.reason
         unplugged = car is CarState.IDLE and not (self._connected and reason in PRETENDS_TO_UNPLUG)
-        if unplugged or car is CarState.CHARGING:
+        energy = state.session_energy or 0.0
+        # The energy starts again with another car, also one that came while nobody looked.
+        if unplugged or car is CarState.CHARGING or energy < self._energy:
             self._full = False
+        self._energy = energy
+        if car is CarState.CHARGING:
+            self._arrived = None
+        elif unplugged or (self._arrived is not None and state.uptime is not None
+                           and state.uptime < self._arrived):
+            self._arrived = state.uptime
         if car in (None, CarState.INITIALIZING, CarState.ERROR, CarState.UNKNOWN):
             self._connected = None
         else:
@@ -88,13 +101,18 @@ class StatusTracker:
             return ChargingStatus.NOT_CONNECTED
         if car is CarState.CHARGING:
             return ChargingStatus.CHARGING
-        if car is CarState.COMPLETE and offers_power(state) and (
-                state.since_reason_changed is None
-                or state.since_reason_changed >= STARTS_WITHIN):
+        if car is CarState.COMPLETE and offers_power(state) and self._had_time(state):
             self._full = True
         if self._full or reason is Reason.ENERGY_LIMIT:
             return ChargingStatus.DONE
         return self._waiting(state)
+
+    def _had_time(self, state: ChargerState) -> bool:
+        """Whether the car has had the time it takes to draw the power it is offered."""
+        offered, there = state.since_reason_changed, None
+        if self._arrived is not None and state.uptime is not None:
+            there = state.uptime - self._arrived
+        return all(length is None or length >= STARTS_WITHIN for length in (offered, there))
 
     @staticmethod
     def _waiting(state: ChargerState) -> ChargingStatus:
@@ -110,6 +128,7 @@ class StatusTracker:
         if reason in (Reason.PRICE_HIGH, Reason.PRICE_HIGH_GO_E) or (
                 pause and state.mode is Mode.PRICE):
             return ChargingStatus.WAITING_FOR_PRICE_LIMIT
-        if offers_power(state) or reason in MOMENTARY or state.car is CarState.WAIT_FOR_CAR:
+        if offers_power(state) or reason in MOMENTARY or (
+                state.car is CarState.WAIT_FOR_CAR and state.offers_power is not False):
             return ChargingStatus.WAITING_FOR_CAR
         return ChargingStatus.BLOCKED

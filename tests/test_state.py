@@ -93,14 +93,24 @@ def test_errors_are_named_only_where_their_numbers_are_certain(
 
 
 @pytest.mark.parametrize("change", [
-    {"lmo": 4}, {"lmo": 3}, {"frc": 1}, {"frc": 2}, {"car": 1}, {"car": None}, {"atp": None},
+    {"lmo": 4}, {"lmo": 3}, {"frc": 1}, {"frc": 2}, {"atp": None},
 ])
 def test_a_plan_that_does_not_count_is_not_given(change: dict[str, object]) -> None:
     assert parse_state(example_values() | change).plan is None
 
 
-def test_a_reason_that_changed_after_the_reading_has_no_age() -> None:
-    assert parse_state({"rbt": 1000, "lmsc": 2000}).since_reason_changed is None
+def test_a_reason_that_changed_while_it_was_read_is_new() -> None:
+    assert parse_state({"rbt": 1000, "lmsc": 1003}).since_reason_changed == timedelta(0)
+    assert parse_state({"rbt": 1000}).since_reason_changed is None
+
+
+@pytest.mark.parametrize("impossible", [
+    float("nan"), float("inf"), float("-inf"), 10**400, -10**16, 1e300])
+def test_a_number_that_is_no_measurement_is_not_given(impossible: float) -> None:
+    raw = example_values() | {key: impossible for key in ("rbt", "att", "eto", "wh", "fhz", "lmsc")}
+    state = parse_state(raw | {"nrg": [impossible] * 16, "tma": [impossible]})
+    assert (state.uptime, state.ready_by, state.total_energy, state.session_energy, state.frequency,
+            state.power, state.temperatures) == (None, None, None, None, None, None, (None,))
 
 
 def test_an_impossible_temperature_is_not_given() -> None:

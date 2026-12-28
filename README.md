@@ -32,7 +32,7 @@ async def main() -> None:
         charger = Charger(GoeClient(session, "192.0.2.10"))
         reading = await charger.update()
         print(reading.status, reading.state.power, "W")
-        if (plan := reading.state.plan) is not None:
+        if (plan := reading.plan) is not None:
             print("charges from", plan.start, "for", plan.charging_time)
 
 
@@ -44,8 +44,8 @@ charger itself does not.
 
 - `Reading.status` tells waiting for cheaper power from done. The charger's own car state says
   "complete" for both.
-- `ChargerState.plan` is the charger's own plan in the ready-by mode, which go-e's app calls a
-  trip: the hours it has chosen, how long it means to charge, and the deadline.
+- `Reading.plan` is the charger's own plan in the ready-by mode, which go-e's app calls a trip: the
+  hours it has chosen, how long it means to charge, and the deadline.
 - A value the charger did not give is `None`. Nothing from an earlier reading is filled in.
 
 ## Finding out what a value means
@@ -57,7 +57,7 @@ A charger has more values than are understood here. `Charger.read_everything()` 
 - `changes()` shows what is different after one thing was changed in go-e's app; `restless()` finds
   the clocks that change by themselves.
 - `redact()` takes out what is private, such as networks, cards and the serial number, before the
-  values are shared.
+  values are shared. `scrub()` does the same to a text its owner wrote, with `secrets()`.
 
 ## Tests
 

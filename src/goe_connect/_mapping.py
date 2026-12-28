@@ -9,6 +9,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+LARGEST = 10**15
+"""A larger number is no measurement."""
+
 type Plain = str | float | bool | None
 
 SCALES = (1.0, 10.0, 60.0, 100.0, 1000.0, 3600.0, 60_000.0, 3_600_000.0)
@@ -91,6 +94,7 @@ def matches(raw: Mapping[str, object], shown: str) -> tuple[ValueMatch, ...]:
         ValueMatch(path=path, value=value, scale=scale)
         for path, value in flatten(raw).items()
         if isinstance(value, (int, float)) and not isinstance(value, bool)
+        and abs(value) <= LARGEST
         for scale in (SCALES if number else (1.0,))
         if abs(value / scale - number) <= tolerance + 1e-9
     ]

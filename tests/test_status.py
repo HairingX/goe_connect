@@ -150,6 +150,56 @@ def test_a_fault_value_that_is_missing_is_no_fault() -> None:
     assert Night(err=None).at("01:00:00", car=CHARGING, reason=AUTO) is S.CHARGING
 
 
+def test_another_car_that_came_while_nobody_looked_is_not_full() -> None:
+    night = Night()
+    assert night.at("01:00:00", car=COMPLETE, reason=AUTO, wh=5000) is S.WAITING_FOR_CAR
+    assert night.at("01:01:00") is S.DONE
+    assert night.at("09:00:00", reason=WAIT, wh=0) is S.WAITING_FOR_CHEAPER_POWER
+
+
+def test_a_reason_that_changed_while_it_was_read_does_not_end_the_charge() -> None:
+    night = Night()
+    assert night.at("01:00:00", car=COMPLETE, reason=WAIT) is S.WAITING_FOR_CHEAPER_POWER
+    night.raw |= {"modelStatus": AUTO, "alw": True, "lmsc": 3600_105}
+    assert night.at("01:00:00") is S.WAITING_FOR_CAR
+
+
+def test_a_car_that_just_came_gets_time_to_start_though_the_reason_is_old() -> None:
+    """Without a mode that waits, the charger offers power all day."""
+    night = Night(lmo=3)
+    assert night.at("08:00:00", car=IDLE, reason=13, alw=True) is S.NOT_CONNECTED
+    assert night.at("18:00:00") is S.NOT_CONNECTED
+    assert night.at("18:00:10", car=WAIT_CAR) is S.WAITING_FOR_CAR
+    assert night.at("18:00:20", car=COMPLETE) is S.WAITING_FOR_CAR
+    assert night.at("18:00:30", car=CHARGING) is S.CHARGING
+    assert night.at("18:00:40", car=COMPLETE) is S.DONE
+
+
+def test_a_full_car_that_came_is_done_after_a_minute() -> None:
+    night = Night(lmo=3)
+    assert night.at("18:00:00", car=IDLE, reason=13, alw=True) is S.NOT_CONNECTED
+    assert night.at("18:00:10", car=COMPLETE) is S.WAITING_FOR_CAR
+    assert night.at("18:01:10") is S.DONE
+
+
+def test_a_charger_that_restarted_has_a_new_clock() -> None:
+    night = Night(lmo=3)
+    assert night.at("18:00:00", car=IDLE, reason=13, alw=True) is S.NOT_CONNECTED
+    night.raw["lmsc"] = 0
+    assert night.at("00:00:30", car=COMPLETE) is S.WAITING_FOR_CAR
+    assert night.at("00:01:40") is S.DONE
+
+
+@pytest.mark.parametrize("reason", [1, 2, 5, 27])
+def test_a_car_that_is_held_back_is_not_waited_for(reason: int) -> None:
+    assert Night().at("01:00:00", car=WAIT_CAR, reason=reason) is S.BLOCKED
+
+
+def test_a_waiting_car_without_any_reason() -> None:
+    night = Night(modelStatus=None)
+    assert night.at("01:00:00", car=WAIT_CAR, alw=None) is S.WAITING_FOR_CAR
+
+
 def test_a_charger_that_does_not_say_whether_it_offers_power() -> None:
     night = Night()
     assert night.at("01:00:00", car=COMPLETE, reason=AUTO, alw=None) is S.WAITING_FOR_CAR

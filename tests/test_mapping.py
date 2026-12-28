@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from goe_connect import changes, flatten, matches, redact, restless, unnamed
+from goe_connect import changes, flatten, matches, redact, restless, scrub, secrets, unnamed
 from goe_connect._keys import NAMED, PRIVATE, REDACTED
 from goe_connect.testing import example_values
 
@@ -38,6 +38,10 @@ def test_what_the_app_shows_is_found(shown: str, path: str, scale: float) -> Non
                              for match in matches(example_values(), shown)}
 
 
+def test_a_number_that_is_no_measurement_matches_nothing() -> None:
+    assert matches({"a": 10**400}, "1") == ()
+
+
 def test_the_plainest_match_comes_first() -> None:
     found = matches({"a": 16_000, "b": 16}, "16")
     assert [(match.path, match.scale) for match in found] == [("b", 1), ("a", 1000)]
@@ -58,12 +62,36 @@ def test_a_value_go_e_does_not_name_is_pointed_out() -> None:
 
 def test_what_is_private_never_leaves() -> None:
     secret = "a-secret-text"
-    shared = redact({key: secret for key in PRIVATE} | {"zzz": [secret, {"a": secret, "b": 7}],
-                                                        "car": 4, "typ": "go-eCharger_V5"})
-    assert secret not in json.dumps(shared)
+    shared = redact({key: secret for key in PRIVATE} | {
+        "zzz": [secret, {secret: secret, "b": 7}], "car": 4, "typ": "go-eCharger_V5",
+        "cms": f"_{secret.upper()}_", "ocu": [{"a": secret}]})
+    assert secret not in json.dumps(shared).casefold()
     assert shared["car"] == 4 and shared["typ"] == "go-eCharger_V5"
-    assert shared["zzz"] == ["text of 13 characters", {"a": "text of 13 characters", "b": 7}]
-    assert shared["wifis"] == REDACTED
+    assert shared["zzz"] == ["text of 13 characters", {
+        "key 1 of 13 characters": "text of 13 characters", "key 2 of 1 characters": 7}]
+    assert (shared["wifis"], shared["cms"]) == (REDACTED, f"_{REDACTED}_")
+    assert shared["ocu"] == [{"a": REDACTED}]
+
+
+def test_what_a_charger_is_called_from_the_factory_is_no_secret() -> None:
+    """An owner who never named it would else lose the model from the file."""
+    shared = redact({"fna": "go-eCharger", "typ": "go-eCharger_V5", "sse": "123456"})
+    assert shared == {"fna": REDACTED, "typ": "go-eCharger_V5", "sse": REDACTED}
+
+
+def test_secrets_are_looked_for_in_everything_private() -> None:
+    raw: dict[str, object] = {"wifis": [{"ssid": "Home", "key": "pass word"}], "sse": "123456",
+                              "cards": [{"cardId": 9876543210, "energy": 12}], "nif": "st",
+                              "log": "ab"}
+    assert secrets(raw) == ("9876543210", "pass word", "123456", "Home")
+    assert scrub("HOME is 123456, PASS WORD", secrets(raw)) == (
+        f"{REDACTED} is {REDACTED}, {REDACTED}")
+
+
+def test_an_unknown_number_keeps_only_its_size() -> None:
+    """It can be the serial number, a card, a phone or a position."""
+    shared = redact({"sse": "123456", "zzz": [123456, 55.6761, 12.5683, 7, 1.5e20, True, None]})
+    assert shared["zzz"] == ["number of 6 digits", 56, 13, 7, "number of 21 digits", True, None]
 
 
 @pytest.mark.parametrize("empty", [None, "", [], {}])
@@ -73,18 +101,6 @@ def test_an_empty_private_value_says_that_nothing_is_set(empty: object) -> None:
 
 def test_a_private_zero_is_hidden_too() -> None:
     assert redact({"lri": 0}) == {"lri": REDACTED}
-
-
-def test_the_serial_number_is_taken_out_of_other_texts_too() -> None:
-    shared = redact({"sse": "123456", "cms": "charger-123456", "zfo": 123456,
-                     "ocu": ["123456", {"a": "x123456x", "b": 1}]})
-    assert shared == {"sse": REDACTED, "cms": f"charger-{REDACTED}", "zfo": 123456,
-                      "ocu": [REDACTED, {"a": f"x{REDACTED}x", "b": 1}]}
-
-
-def test_a_long_number_nobody_knows_is_hidden() -> None:
-    assert redact({"zzz": 310150123456789, "yyy": 12345678, "xxx": True}) == {
-        "zzz": "number of 15 digits", "yyy": 12345678, "xxx": True}
 
 
 def test_a_private_value_go_e_does_not_name_is_still_pointed_out() -> None:

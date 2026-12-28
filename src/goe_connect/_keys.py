@@ -1,7 +1,8 @@
 """The names of the charger's values, and which of them are private."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import cast
 
 NAMED = frozenset("""
@@ -40,52 +41,85 @@ PRIVATE = frozenset("""
 REDACTED = "**REDACTED**"
 
 
+LONG_NUMBER = 10**8
+"""From here on a number can be a phone's, a card's or a device's."""
+
+SHORTEST_SECRET = 3
+"""Shorter private texts are in too many words to be looked for in other texts."""
+
+PRODUCT = ("typ", "oem", "dfam")
+"""What the charger is. An owner who kept its first name has it here too."""
+
+
 def unnamed(raw: Mapping[str, object]) -> tuple[str, ...]:
     """The values a charger has that go-e's lists do not name, sorted."""
     return tuple(sorted(raw.keys() - NAMED))
 
 
-LONG_NUMBER = 10**8
-"""From here on a number can be a phone's, a card's or a device's."""
-
-
-def _without_texts(value: object) -> object:
-    """An unnamed value without what could be private in it."""
-    if isinstance(value, str):
-        return f"text of {len(value)} characters" if value else value
-    if isinstance(value, int) and abs(value) >= LONG_NUMBER:
-        return f"number of {len(str(abs(value)))} digits"
-    if isinstance(value, list):
-        return [_without_texts(item) for item in cast(list[object], value)]
+def _texts(value: object) -> Iterator[str]:
     if isinstance(value, dict):
-        return {key: _without_texts(item) for key, item in cast(dict[str, object], value).items()}
-    return value
+        for item in cast(dict[str, object], value).values():
+            yield from _texts(item)
+    elif isinstance(value, list):
+        for item in cast(list[object], value):
+            yield from _texts(item)
+    elif isinstance(value, str) or (isinstance(value, int) and abs(value) >= LONG_NUMBER):
+        yield str(value)
 
 
-def _without(secret: str, value: object) -> object:
-    """`value` with `secret` taken out of every text in it."""
+def secrets(raw: Mapping[str, object]) -> tuple[str, ...]:
+    """Each private text of the charger that can be looked for in other texts, the longest first."""
+    product = " ".join(str(raw.get(key, "")) for key in PRODUCT).casefold()
+    found = {text for key in PRIVATE for text in _texts(raw.get(key))
+             if len(text) >= SHORTEST_SECRET and text.casefold() not in product}
+    return tuple(sorted(found, key=lambda text: (-len(text), text)))
+
+
+def scrub(text: str, private: Iterable[str]) -> str:
+    """`text` without any of the `private` texts, in whatever case they are written."""
+    for secret in private:
+        text = re.sub(re.escape(secret), REDACTED, text, flags=re.IGNORECASE)
+    return text
+
+
+def _unknown(value: object, private: Sequence[str]) -> object:
+    """A value nobody knows, without what could be private in it: texts and long numbers by their
+    length, other numbers without decimals, as those can be a position."""
+    if isinstance(value, bool) or value in (None, ""):
+        return value
     if isinstance(value, str):
-        return value.replace(secret, REDACTED)
+        return f"text of {len(value)} characters"
+    if isinstance(value, (int, float)):
+        whole = str(abs(round(value)))
+        if len(whole) > len(str(LONG_NUMBER)) - 1 or whole in private:
+            return f"number of {len(whole)} digits"
+        return round(value)
     if isinstance(value, list):
-        return [_without(secret, item) for item in cast(list[object], value)]
+        return [_unknown(item, private) for item in cast(list[object], value)]
+    return {f"key {number} of {len(key)} characters": _unknown(item, private)
+            for number, (key, item) in enumerate(cast(dict[str, object], value).items(), 1)}
+
+
+def _known(value: object, private: Sequence[str]) -> object:
+    if isinstance(value, str):
+        return scrub(value, private)
+    if isinstance(value, list):
+        return [_known(item, private) for item in cast(list[object], value)]
     if isinstance(value, dict):
-        return {key: _without(secret, item) for key, item in cast(dict[str, object], value).items()}
+        return {key: _known(item, private) for key, item in cast(dict[str, object], value).items()}
     return value
 
 
 def redact(raw: Mapping[str, object]) -> dict[str, object]:
     """The values without what is private, for a file its owner shares.
 
-    An empty private value is kept, as it tells that nothing is set. What an unnamed value holds
-    is not known, so its texts and long numbers are replaced by their length. The serial number is
-    also taken out of the texts it is part of.
+    An empty private value is kept, as it tells that nothing is set. Private texts are also taken
+    out of the other values. Of a value go-e does not name, only its shape is kept, and its
+    numbers without decimals.
     """
-    shared = {
+    private = secrets(raw)
+    return {
         key: (REDACTED if value not in (None, "", [], {}) else value) if key in PRIVATE
-        else value if key in NAMED else _without_texts(value)
+        else _known(value, private) if key in NAMED else _unknown(value, private)
         for key, value in raw.items()
     }
-    serial = raw.get("sse")
-    if not isinstance(serial, str) or not serial:
-        return shared
-    return {key: _without(serial, value) for key, value in shared.items()}

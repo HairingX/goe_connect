@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
+from math import isfinite
 from typing import cast
 
 import aiohttp
@@ -26,6 +27,11 @@ class ResponseError(GoeError):
     in go-e's app. Some firmware has also been seen to stop answering until the charger was
     restarted, and firmware before 51.4 does not take the names of the values as they are sent.
     """
+
+
+def _finite(text: str) -> float | None:
+    number = float(text)
+    return number if isfinite(number) else None
 
 
 class GoeClient:
@@ -64,11 +70,16 @@ class GoeClient:
                 status, text = response.status, await response.text()
         except TimeoutError as err:
             raise CannotConnectError(f"no answer within {self._timeout:g} s") from err
-        except (aiohttp.ClientError, OSError) as err:
+        except UnicodeDecodeError as err:
+            raise ResponseError("the answer is not text") from err
+        except (aiohttp.ClientError, OSError, UnicodeEncodeError) as err:
+            # A host name that cannot be written as one gives the UnicodeEncodeError.
             raise CannotConnectError(repr(err)) from err
         try:
-            found: object = json.loads(text)
-        except ValueError as err:
+            # Python also reads NaN and Infinity, which are no JSON and no measurements.
+            found: object = json.loads(
+                text, parse_constant=lambda _: None, parse_float=_finite)
+        except (ValueError, RecursionError) as err:
             raise ResponseError(f"HTTP {status}, not JSON") from err
         # A charger without one of the values asked for answers 400, with all the others in it.
         if status not in (200, 400) or not isinstance(found, dict) or not found:

@@ -7,7 +7,7 @@ from importlib.metadata import version as _installed_version
 
 from ._charger import Charger, Reading
 from ._client import CannotConnectError, GoeClient, GoeError, ResponseError
-from ._keys import redact, unnamed
+from ._keys import redact, scrub, secrets, unnamed
 from ._mapping import ValueChange, ValueMatch, changes, flatten, matches, restless
 from ._plan import Block, ChargingPlan
 from ._state import CarState, ChargerError, ChargerState, Force, Mode, Reason, parse_state
@@ -39,5 +39,7 @@ __all__ = [
     "parse_state",
     "redact",
     "restless",
+    "scrub",
+    "secrets",
     "unnamed",
 ]

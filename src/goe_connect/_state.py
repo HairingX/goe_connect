@@ -173,20 +173,27 @@ class ChargerState:
     """How long the reason has been the same."""
 
     plan: ChargingPlan | None
-    """The charger's plan, while it has one that counts: a car is connected, the mode is
-    ready-by and nobody has overruled it."""
+    """The charger's plan in the ready-by mode while nobody has overruled it. The charger gives
+    one without a car too; `Reading.plan` is the one that counts."""
 
 
 KEYS = (
     "sse", "fna", "typ", "fwv", "car", "modelStatus", "err", "lmo", "frc", "alw", "nrg", "fhz",
     "wh", "eto", "ate", "att", "awp", "amp", "ama", "acu", "cbl", "tma", "rssi", "rbt", "rbc",
-    "lmsc", "atp",
+    "lmsc", "atp", "awcp",
 )
 """The values `ChargerState` is made of."""
 
 
+LARGEST = 10**15
+"""A larger number is no measurement, and would not fit in a length of time."""
+
+
 def _number(value: object) -> float | None:
-    return None if isinstance(value, bool) or not isinstance(value, (int, float)) else float(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    # Written so that NaN, which compares as false, is refused too.
+    return float(value) if -LARGEST <= value <= LARGEST else None
 
 
 def _whole(value: object) -> int | None:
@@ -232,8 +239,7 @@ def parse_state(raw: Mapping[str, object]) -> ChargerState:
     car, mode, force = (_member(CarState, raw.get("car")), _member(Mode, raw.get("lmo")),
                         _member(Force, raw.get("frc")))
     uptime, changed, ready_by = (_number(raw.get(key)) for key in ("rbt", "lmsc", "att"))
-    planned = (mode is Mode.READY_BY and force is Force.NEUTRAL
-               and car in (CarState.CHARGING, CarState.WAIT_FOR_CAR, CarState.COMPLETE))
+    planned = mode is Mode.READY_BY and force is Force.NEUTRAL
     return ChargerState(
         serial=_text(raw.get("sse")),
         name=_text(raw.get("fna")),
@@ -265,7 +271,8 @@ def parse_state(raw: Mapping[str, object]) -> ChargerState:
         signal_strength=_whole(raw.get("rssi")),
         uptime=None if uptime is None else timedelta(milliseconds=uptime),
         restarts=_whole(raw.get("rbc")),
-        since_reason_changed=None if uptime is None or changed is None or changed > uptime
-        else timedelta(milliseconds=uptime - changed),
-        plan=parse_plan(raw.get("atp")) if planned else None,
+        # The reason can change between the two clocks being read: it is then new.
+        since_reason_changed=None if uptime is None or changed is None
+        else timedelta(milliseconds=max(0.0, uptime - changed)),
+        plan=parse_plan(raw.get("atp"), raw.get("awcp")) if planned else None,
     )

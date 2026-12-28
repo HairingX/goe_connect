@@ -44,8 +44,9 @@ go-e calls it `nextTripPlanData` and explains none of it.
   power it has measured, `mmp`. 7,997 Wh at 10,293 W is the 46 min 36 s it said (measured once).
 - `prices` are the starts of the slots it has chosen, in UTC. With one slot, 02:00, it was the
   cheapest hour before the ready-by time in UTC and not in local time (measured once).
-- A slot is an hour. Firmware from 60.0 also takes prices per quarter (stated, #293). The length is
-  worked out from the slots and the time needed (assumed).
+- A slot is an hour. Firmware from 60.0 also takes prices per quarter (stated, #293). It is taken to
+  be a quarter when a slot starts off the hour, when two are less than an hour apart, or when the
+  present price, `awcp`, lasts a quarter (assumed).
 - With several slots it does not say which one it uses only a part of. On 2026-12-21 it was the
   first and dearest (measured).
 - The charger works its decision out again every second and does not promise the plan (stated, #260).
