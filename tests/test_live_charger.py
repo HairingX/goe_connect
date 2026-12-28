@@ -15,7 +15,7 @@ import aiohttp
 import pytest
 
 from conftest import live_or_skip, live_setting
-from goe_connect import DETAILS, Charger, GoeClient, redact, unnamed
+from goe_connect import DETAILS, Charger, GoeClient, lacking, not_understood, redact, unnamed
 from goe_connect._settings import ALL
 from goe_connect._state import KEYS
 
@@ -60,3 +60,9 @@ async def test_every_setting_and_detail_is_understood(live: Charger) -> None:
             print(f"  {one.name:34} {one.read(values)}")
     unknown = [one.name for one in ALL if one.exists(values) and one.read(values) is None]
     assert unknown == []
+
+
+async def test_nothing_is_left_that_is_not_understood(live: Charger) -> None:
+    raw = await live.read_everything()
+    print(f"  not on this charger: {lacking(raw)}")
+    assert not_understood(raw) == {}

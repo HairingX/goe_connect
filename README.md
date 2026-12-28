@@ -83,6 +83,8 @@ A charger has more values than are understood here. `Charger.read_everything()` 
 - `matches()` finds the values that can be what go-e's app shows, such as `"8.1 kWh"` or `"06:00"`.
 - `changes()` shows what is different after one thing was changed in go-e's app; `restless()` finds
   the clocks that change by themselves.
+- `not_understood()` lists what this library should know and could not read, and `lacking()` what the
+  charger does not have. `forms()` and `compare_forms()` show what a new firmware changed.
 - `redact()` takes out what is private, such as networks, cards and the serial number, before the
   values are shared. `scrub()` does the same to a text its owner wrote, with `secrets()`.
 

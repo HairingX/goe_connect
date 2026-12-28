@@ -21,14 +21,14 @@ NAMED = frozenset("""
     ocpps ocppsc ocppss ocppte ocppti ocpptp ocpptt ocppu oct ocu oem orsch osr pakku pco
     pdi pgr pgrid pgt pha pnp po ppv psh psm psmd pvopt_averagePAkku pvopt_averagePGrid
     pvopt_averagePPv pwm rbc rbt rdbf rdbfe rdbs rdbse rde rdef rdefe rdes rdese rdpl rdple
-    rdre rdree rev rfb rmaf rmav rmif rmiv rsa rsre rsrr rssi rst scaa scan sch_satur
-    sch_sund sch_week sdp sh shut simo smd sock spl3 sse styp su sua sumd t0h t0l t1h t1l
+    rdre rdree rev rfb rmaf rmav rmif rmiv rsa rsre rsrr rssi rst scaa scan sch_rules
+    sch_satur sch_sund sch_week sdp sh shut simo smd sock spl3 sse styp su sua sumd t0h t0l t1h t1l
     tab tcl tds ten tlf tls tma tof tpa trx tse tsi tsss txt typ tzt ufa ufe ufm ufs upo ust
     utc uve uvs uvt var wat wb wbw wcb wda wfb wg wh wh_mid whb whg who whs wifis wo wpb ws
     wsc wsl wsm wsms wst zfo
 """.split())
 """Every value go-e names: in its lists for firmware 59.4 to 60.4, in its older list, and in its
-Modbus description (`psm`)."""
+Modbus description (`psm`); and `sch_rules`, which it does not name and whose form is known."""
 
 PRIVATE = frozenset("""
     c0i c0n c1i c1n c2i c2n c3i c3n c4i c4n c5i c5n c6i c6n c7i c7n c8i c8n c9i c9n cak

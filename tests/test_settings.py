@@ -399,6 +399,11 @@ def test_no_choice_has_a_name_home_assistant_uses_for_itself() -> None:
     assert names.isdisjoint({"unknown", "unavailable"})
 
 
+def test_a_detail_that_is_null_is_there_and_waits_for_a_value() -> None:
+    assert DETAIL["button_pressed"].exists({"lbp": None})
+    assert not DETAIL["button_pressed"].given({"lbp": None})
+
+
 def test_a_moment_before_the_last_restart_is_not_given() -> None:
     assert DETAIL["button_pressed"].read({"lbp": 6_000_000_000, "rbt": 5000}) is None
 

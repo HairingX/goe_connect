@@ -135,6 +135,11 @@ class Setting[T]:
                 return False
         return True
 
+    def given(self, raw: Raw) -> bool:
+        """Whether this charger gives it a value that is not null."""
+        there = self.on(raw)
+        return there._found(raw) and there._inner(raw) is not None
+
     def read(self, raw: Raw) -> T | None:
         """What it is set to; None when it is not set, or not in a form that is known."""
         if (there := self.on(raw)) is not self:

@@ -41,6 +41,7 @@ from ._settings import (
 )
 from ._state import CarState, ChargerError, ChargerState, Force, Mode, Reason, parse_state
 from ._status import ChargingStatus, StatusTracker
+from ._survey import compare_forms, forms, lacking, not_understood
 
 __version__ = _installed_version("goe_connect")
 __all__ = [
@@ -86,9 +87,13 @@ __all__ = [
     "ValueChange",
     "ValueMatch",
     "changes",
+    "compare_forms",
     "flatten",
+    "forms",
+    "lacking",
     "matches",
     "newest",
+    "not_understood",
     "offered",
     "parse_state",
     "redact",
