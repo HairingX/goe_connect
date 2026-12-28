@@ -1,0 +1,210 @@
+"""Setting a charger, and reading what is set, on the simulated charger."""
+import asyncio
+from datetime import time
+
+import pytest
+
+from goe_connect import (
+    ACTIONS,
+    CHOICES,
+    NUMBERS,
+    SWITCHES,
+    TIMES,
+    Charger,
+    GoeClient,
+    NotTakenError,
+    RefusedError,
+    ResponseError,
+    Setting,
+)
+from goe_connect import _charger as module
+from goe_connect._client import LONGEST_QUERY
+from goe_connect._settings import ALL
+from goe_connect._state import KEYS
+from goe_connect.testing import SimulatedCharger
+
+ACTION = {one.name: one for one in ACTIONS}
+NUMBER = {one.name: one for one in NUMBERS}
+CURRENT = NUMBER["charging_current"]
+ZERO_FEED_IN = next(one for one in SWITCHES if one.name == "zero_feed_in")
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "LOOK_AGAIN", 0.001)
+    monkeypatch.setattr(module, "TAKES", 0.05)
+
+
+async def test_what_is_set_is_what_the_charger_then_has(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    await Charger(client).set(CURRENT, 10)
+    assert charger.was_set == [("amp", 10)]
+    assert charger.values["amp"] == 10
+
+
+@pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
+async def test_everything_can_be_set_to_what_it_is(
+        client: GoeClient, charger: SimulatedCharger, setting: Setting[object]) -> None:
+    before = charger.values.get(setting.key)
+    value = setting.read(charger.values)
+    if value is None:
+        pytest.skip("not on this charger")
+    await Charger(client).set(setting, value)
+    assert [key for key, _ in charger.was_set] == [setting.key]
+    assert setting.read(charger.values) == value
+    assert type(charger.values[setting.key]) is type(before) or not isinstance(before, (dict, list))
+
+
+async def test_a_value_the_charger_cannot_have_is_not_sent(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.values |= {"var": 11, "ama": 32}
+    with pytest.raises(ValueError, match="from 6 to 16"):
+        await Charger(client).set(CURRENT, 20)
+    assert charger.was_set == []
+
+
+async def test_a_refusal_is_told_with_the_chargers_words(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.refuses["amp"] = "value out of range"
+    with pytest.raises(RefusedError, match="amp: value out of range"):
+        await Charger(client).set(CURRENT, 10)
+
+
+async def test_a_yes_that_changes_nothing_is_an_error(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.values["amp"] = 16
+    charger.ignores.add("amp")
+    with pytest.raises(NotTakenError, match="charging_current: set to 10, and it is 16"):
+        await Charger(client).set(CURRENT, 10)
+    assert len(charger.asked) > 2
+
+
+async def test_a_charger_that_is_slow_to_take_it_is_waited_for(
+        client: GoeClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "TAKES", 2.0)
+    charger.values["amp"] = 16
+    charger.ignores.add("amp")
+    setting = asyncio.create_task(Charger(client).set(CURRENT, 10))
+    while not charger.was_set or len(charger.asked) < 3:
+        await asyncio.sleep(0.001)
+    assert not setting.done()
+    charger.values["amp"] = 10
+    await setting
+
+
+async def test_two_parts_of_one_value_set_at_once_are_both_kept(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client)
+    begin, end = (next(t for t in TIMES if t.name == f"schedule_sunday_1_{edge}") for edge in ("begin", "end"))
+    await asyncio.gather(one.set(begin, time(1)), one.set(end, time(4, 30)),
+                         one.set(CHOICES[-1], "allow"))
+    assert begin.read(charger.values) == time(1)
+    assert end.read(charger.values) == time(4, 30)
+    assert CHOICES[-1].read(charger.values) == "allow"
+
+
+async def test_an_action_is_run_once(client: GoeClient, charger: SimulatedCharger) -> None:
+    await Charger(client).run(ACTION["activate"])
+    await Charger(client).run(ACTION["restart"])
+    assert charger.was_set == [("trx", 0), ("rst", True)]
+
+
+async def test_an_action_can_be_refused(client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.refuses["mcpea"] = "no"
+    with pytest.raises(RefusedError, match="mcpea: no"):
+        await Charger(client).run(ACTION["end_pause"])
+
+
+async def test_the_house_power_is_sent_with_what_is_known(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client)
+    await one.send_power(grid=-1500)
+    await one.send_power(grid=0, solar=3000, battery=-200)
+    assert charger.was_set == [
+        ("ids", {"pGrid": -1500.0}), ("ids", {"pGrid": 0.0, "pPv": 3000.0, "pAkku": -200.0})]
+
+
+async def test_the_settings_are_read_seldom_and_the_state_each_time(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    now = 100.0
+    one = Charger(client, clock=lambda: now)
+    first = await one.update()
+    asked = len(charger.asked)
+    assert asked > 1 and charger.asked[0] == tuple(KEYS)
+    assert all(keys is not None and len(",".join(keys)) <= LONGEST_QUERY for keys in charger.asked)
+    assert ZERO_FEED_IN.read(first.values) is False
+    charger.values |= {"fzf": True, "amp": 9}
+    now = 129.0
+    second = await one.update()
+    assert len(charger.asked) == asked + 1
+    assert (ZERO_FEED_IN.read(second.values), CURRENT.read(second.values)) == (False, 9)
+    now = 130.0
+    assert ZERO_FEED_IN.read((await one.update()).values) is True
+
+
+async def test_what_was_set_shows_in_the_next_reading(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client, clock=lambda: 0.0)
+    await one.update()
+    await one.set(ZERO_FEED_IN, True)
+    assert ZERO_FEED_IN.read((await one.update()).values) is True
+    charger.values["fzf"] = False
+    await one.run(ACTION["end_pause"])
+    assert ZERO_FEED_IN.read((await one.update()).values) is False
+
+
+async def test_a_question_the_charger_finds_too_long_is_an_error(client: GoeClient) -> None:
+    with pytest.raises(ResponseError, match="HTTP 414"):
+        await client.write({"fna": "x" * 600})
+
+
+async def test_a_value_that_is_left_out_of_the_answer_was_not_set(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.answer = (200, "{}")
+    with pytest.raises(RefusedError, match="amp: HTTP 200, no answer"):
+        await client.write({"amp": 10})
+
+
+async def test_every_value_has_to_be_taken(client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.refuses["b"] = "unknown"
+    with pytest.raises(RefusedError, match=r"^b: unknown$"):
+        await client.write({"a": 1, "b": 2})
+
+
+async def test_a_key_is_asked_for_once(client: GoeClient, charger: SimulatedCharger) -> None:
+    await client.read(("amp", "alw", "amp"))
+    assert charger.asked == [("amp", "alw")]
+
+
+async def test_the_simulated_charger_refuses_a_long_question(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    with pytest.raises(ResponseError, match="HTTP 414"):
+        await client.read(("x" * 500,))
+
+
+async def test_the_longest_schedule_has_room(client: GoeClient, charger: SimulatedCharger) -> None:
+    moment = {"hour": 23, "minute": 59, "second": 0}
+    charger.values["sch_week"] = {"control": 1, "ranges": [{"begin": moment, "end": moment}] * 2}
+    begin = next(one for one in TIMES if one.name == "schedule_weekdays_1_begin")
+    await Charger(client).set(begin, time(22, 58))
+    assert begin.read(charger.values) == time(22, 58)
+    with pytest.raises(RefusedError, match="ESP_ERR_HTTPD_RESULT_TRUNC"):
+        await client.write({"sch_week": {"control": 1, "ranges": [
+            {"begin": moment, "end": moment}] * 2}})
+
+
+@pytest.mark.parametrize("text", ["my charger", "#00FF00", 'a "b" & c=d + 100 %', "Blåbærgrød"])
+async def test_a_text_arrives_as_it_was_written(
+        client: GoeClient, charger: SimulatedCharger, text: str) -> None:
+    await client.write({"fna": text, "amp": 10})
+    assert charger.was_set == [("fna", text), ("amp", 10)]
+
+
+async def test_a_mode_that_changes_something_else_too_is_shown(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    """A charger clears `frc` when `lmo` is set to 3."""
+    one = Charger(client, clock=lambda: 0.0)
+    charger.values |= {"frc": 1, "lmo": 5}
+    await one.set(CHOICES[0], "default")
+    charger.values["frc"] = 0
+    assert CHOICES[1].read((await one.update()).values) == "neutral"

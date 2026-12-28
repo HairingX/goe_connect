@@ -1,0 +1,285 @@
+"""What can be set, what form the charger wants it in, and what is refused before it is sent."""
+import json
+from collections import Counter
+from datetime import time
+
+import pytest
+
+from goe_connect import (
+    ACTIONS,
+    CHOICES,
+    DETAILS,
+    NUMBERS,
+    SWITCHES,
+    TEXTS,
+    TIMES,
+    ChoiceSetting,
+    Detail,
+    Kind,
+    NumberSetting,
+    Setting,
+    SwitchSetting,
+    TextSetting,
+    TimeSetting,
+)
+from goe_connect._keys import NAMED
+from goe_connect._settings import ALL
+from goe_connect.testing import example_values
+
+NUMBER = {one.name: one for one in NUMBERS}
+SWITCH = {one.name: one for one in SWITCHES}
+CHOICE = {one.name: one for one in CHOICES}
+TIME = {one.name: one for one in TIMES}
+TEXT = {one.name: one for one in TEXTS}
+DETAIL = {one.name: one for one in DETAILS}
+
+
+def test_every_name_is_used_once() -> None:
+    names = Counter(one.name for one in (*ALL, *ACTIONS, *DETAILS))
+    assert [name for name, times in names.items() if times > 1] == []
+
+
+def test_go_e_names_every_value_that_is_used() -> None:
+    assert [one.key for one in (*ALL, *ACTIONS, *DETAILS) if one.key not in NAMED] == []
+
+
+def test_what_most_owners_use() -> None:
+    assert {one.name for one in ALL if one.everyday} == {
+        "charging_current", "energy_to_charge", "energy_limit", "price_limit", "flexible_prices",
+        "cheap_top_up", "mode", "force", "phases", "cable_lock", "ready_by"}
+
+
+def test_what_the_electrician_sets_can_only_be_read() -> None:
+    settable = {one.key for one in (*ALL, *ACTIONS)}
+    assert settable.isdisjoint({
+        "nmo", "gmtr", "rmaf", "rmav", "rmif", "rmiv", "rsre", "rsrr", "ufa", "ufe", "ufm", "ufs",
+        "uve", "uvs", "uvt", "pgr", "pdi", "fsp"})
+    # What would lose the connection, a password or a card.
+    assert settable.isdisjoint({"hai", "wifis", "delw", "del", "cards", "ocppss", "mqss", "oct"})
+
+
+@pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
+def test_what_the_charger_has_is_understood_and_written_back_the_same(setting: Setting[object]) -> None:
+    raw = example_values()
+    if not setting.exists(raw):
+        assert setting.read(raw) is None
+        return
+    value = setting.read(raw)
+    assert value is not None
+    written = {setting.key: setting.write(value, raw)}
+    assert setting.read(written) == value
+    if not setting.dated and setting.key != "loty":
+        assert _plain(written[setting.key]) == _plain(raw[setting.key])
+
+
+def _plain(value: object) -> str:
+    """`value` in one form, without the seconds of a schedule."""
+    return json.dumps(value, sort_keys=True).replace(', "second": 0', "").replace(".0", "")
+
+
+@pytest.mark.parametrize(("name", "value", "sent"), [
+    ("charging_current", 10, 10),
+    ("energy_to_charge", 12.5, 12500),
+    ("energy_limit", 0, None),
+    ("energy_limit", 3, 3000),
+    ("price_limit", -1.25, -1.25),
+    ("min_charging_time", 5, 300_000),
+    ("phase_switch_pause", 2, 2000),
+    ("temporary_current", 0, None),
+])
+def test_a_number_is_sent_in_the_chargers_unit(name: str, value: float, sent: object) -> None:
+    assert NUMBER[name].write(value, example_values()) == sent
+
+
+def test_a_whole_number_is_sent_without_decimals() -> None:
+    assert type(NUMBER["charging_current"].write(10.0, {})) is int
+
+
+@pytest.mark.parametrize("value", [5, 33, float("nan"), float("inf")])
+def test_a_number_outside_the_limits_is_refused(value: float) -> None:
+    with pytest.raises(ValueError, match="charging_current"):
+        NUMBER["charging_current"].write(value, {})
+
+
+@pytest.mark.parametrize(("raw", "highest"), [
+    ({}, 32), ({"var": 11}, 16), ({"var": 22}, 32), ({"var": 22, "ama": 20}, 20),
+    ({"var": 11, "ama": 32}, 16), ({"var": 7, "ama": None}, 32), ({"ama": True}, 32)])
+def test_the_charger_lowers_the_highest_current(raw: dict[str, object], highest: float) -> None:
+    current = NUMBER["charging_current"]
+    assert current.highest(raw) == highest
+    assert current.write(highest, raw) == highest
+    with pytest.raises(ValueError, match="charging_current"):
+        current.write(highest + 1, raw)
+
+
+def test_the_limit_can_be_raised_again_after_it_was_lowered() -> None:
+    assert NUMBER["max_current"].write(32, {"var": 22, "ama": 10}) == 32
+
+
+@pytest.mark.parametrize("value", [None, True, "16"])
+def test_a_number_in_another_form_is_not_known(value: object) -> None:
+    assert NUMBER["charging_current"].read({"amp": value}) is None
+
+
+def test_a_limit_that_is_off_is_read_as_its_off_number() -> None:
+    assert NUMBER["energy_limit"].read({"dwo": None}) == 0
+
+
+def test_a_number_the_charger_keeps_with_fewer_digits_is_the_same() -> None:
+    price = NUMBER["price_limit"]
+    assert price.same(45.12, 45.119999)
+    assert not price.same(45.12, 45.13)
+    assert not price.same(45.12, None)
+
+
+def test_a_switch_is_read_and_sent() -> None:
+    switch = SWITCH["flexible_prices"]
+    assert (switch.read({"awe": True}), switch.read({"awe": 1})) == (True, None)
+    assert (switch.write(True, {}), switch.write(False, {})) == (True, False)
+
+
+def test_a_switch_that_is_the_other_way_round() -> None:
+    switch = SwitchSetting(name="x", key="x", inverted=True)
+    assert (switch.read({"x": True}), switch.read({"x": False})) == (False, True)
+    assert (switch.write(True, {}), switch.write(False, {})) == (False, True)
+
+
+def test_a_choice_is_read_and_sent() -> None:
+    mode = CHOICE["mode"]
+    assert [mode.read({"lmo": number}) for number in (3, 4, 5, 6, None, "3")] == [
+        "default", "price", "ready_by", None, None, None]
+    assert mode.write("price", {}) == 4
+    with pytest.raises(ValueError, match="mode: 'party' is not one of default, price, ready_by"):
+        mode.write("party", {})
+
+
+def test_the_load_balancing_type_is_a_number_to_read_and_true_or_false_to_set() -> None:
+    kind = CHOICE["load_balancing_type"]
+    assert [kind.read({"loty": number}) for number in (0, 1, True)] == ["static", "dynamic", "dynamic"]
+    assert kind.write("static", {}) is False
+
+
+def test_the_ready_by_time_is_seconds_since_midnight() -> None:
+    ready = TIME["ready_by"]
+    assert ready.read({"att": 21_600}) == time(6)
+    assert ready.write(time(7, 30, 15), {}) == 27_015
+
+
+@pytest.mark.parametrize("value", [None, True, "6", -1, 90_000, {"hour": 6}, {"hour": 25, "minute": 0,
+                                                                            "second": 0}])
+def test_a_time_in_another_form_is_not_known(value: object) -> None:
+    assert TIME["ready_by"].read({"att": value}) is None
+
+
+def test_the_end_of_the_day_is_a_time_of_day() -> None:
+    assert TIME["ready_by"].read({"att": 86_400}) == time(23, 59, 59)
+
+
+def test_one_part_of_a_schedule_leaves_the_rest() -> None:
+    raw = example_values()
+    before = repr(raw)
+    changed = TIME["schedule_weekdays_2_end"].write(time(5, 45), raw)
+    after = {"sch_week": changed}
+    assert TIME["schedule_weekdays_2_end"].read(after) == time(5, 45)
+    for name, one in TIME.items():
+        if name.startswith("schedule_weekdays") and name != "schedule_weekdays_2_end":
+            assert one.read(after) == one.read(raw)
+    assert CHOICE["schedule_weekdays"].read(after) == CHOICE["schedule_weekdays"].read(raw)
+    assert repr(raw) == before
+
+
+def test_one_current_of_the_button_leaves_the_others() -> None:
+    raw: dict[str, object] = {"clp": [6, 10, 12, 14, 16]}
+    assert NUMBER["button_current_2"].write(11, raw) == [6, 11, 12, 14, 16]
+
+
+@pytest.mark.parametrize("raw", [{}, {"clp": [6]}, {"clp": None}, {"clp": {"x": 1}}])
+def test_a_part_the_charger_does_not_have(raw: dict[str, object]) -> None:
+    setting = NUMBER["button_current_2"]
+    assert not setting.exists(raw)
+    assert setting.read(raw) is None
+    with pytest.raises(ValueError, match="does not have it"):
+        setting.write(10, raw)
+
+
+def test_a_colour_has_one_form() -> None:
+    colour = TEXT["colour_charging"]
+    assert (colour.read({"cch": "#00FFFF"}), colour.read({"cch": 5})) == ("#00FFFF", None)
+    assert colour.write("#a0B1c2", {}) == "#a0B1c2"
+    for wrong in ("red", "#12345", "#1234567", "#12345\n"):
+        with pytest.raises(ValueError, match="colour_charging"):
+            colour.write(wrong, {})
+
+
+def test_the_base_of_a_setting_has_no_form() -> None:
+    bare = Setting[object](name="x", key="x")
+    with pytest.raises(NotImplementedError):
+        bare.read({"x": 1})
+    with pytest.raises(NotImplementedError):
+        bare.write(1, {})
+
+
+def test_the_kinds_of_settings_are_told_apart() -> None:
+    kinds = [type(one) for one in (NUMBERS[0], SWITCHES[0], CHOICES[0], TIMES[0], TEXTS[0])]
+    assert kinds == [NumberSetting, SwitchSetting, ChoiceSetting, TimeSetting, TextSetting]
+
+
+@pytest.mark.parametrize("detail", DETAILS, ids=lambda one: one.name)
+def test_every_detail_is_read_or_not_given(detail: Detail) -> None:
+    raw = example_values()
+    value = detail.read(raw)
+    if value is None:
+        inner = raw.get(detail.key) if not detail.path else None
+        assert inner is None or not detail.exists(raw)
+    else:
+        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str}.get(
+            detail.kind, float))
+
+
+@pytest.mark.parametrize(("name", "raw", "value"), [
+    ("cable_state", {"cus": 3}, "locked"),
+    ("cable_state", {"cus": 9}, None),
+    ("cable_state", {}, None),
+    ("adapter", {"adi": True}, True),
+    ("adapter", {"adi": 1}, None),
+    ("highest_power", {"mmp": 11000}, 11000),
+    ("highest_power", {"mmp": True}, None),
+    ("session_grid_energy", {"whg": 1500}, 1.5),
+    ("power_factor_l2", {"nrg": [0] * 13 + [98, 0, 0]}, 98),
+    ("card_read", {"lrr": 4000, "rbt": 10_000}, 6),
+    ("card_read", {"lrr": 11_000, "rbt": 10_000}, 0),
+    ("card_read", {"lrr": 4000}, None),
+    ("card_read", {"lrr": None, "rbt": 10_000}, None),
+])
+def test_a_detail_is_read_as_a_person_does(name: str, raw: dict[str, object], value: object) -> None:
+    assert DETAIL[name].read(raw) == value
+
+
+def test_a_detail_is_only_there_when_the_charger_gives_it() -> None:
+    assert DETAIL["card_1_energy"].exists({"cards": [{"energy": 0}]})
+    assert not DETAIL["card_1_energy"].exists({"cards": []})
+
+
+def test_an_action_is_there_when_the_charger_gives_its_value() -> None:
+    actions = {one.name: one for one in ACTIONS}
+    assert actions["end_pause"].exists({"mcpea": None})
+    assert not actions["end_pause"].exists({})
+    assert actions["restart"].exists({})
+
+
+def test_a_schedule_is_sent_without_seconds_which_the_charger_has_no_room_for() -> None:
+    changed = TIME["schedule_weekdays_1_begin"].write(time(22, 15), example_values())
+    assert "second" not in json.dumps(changed)
+    assert TIME["schedule_weekdays_1_begin"].read({"sch_week": changed}) == time(22, 15)
+
+
+def test_a_schedule_is_never_rounded_to_whole_minutes_in_silence() -> None:
+    with pytest.raises(ValueError, match="whole minutes only"):
+        TIME["schedule_weekdays_1_begin"].write(time(22, 15, 30), example_values())
+
+
+def test_what_is_shared_with_go_es_cloud_is_dated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("goe_connect._settings.seconds_since_1970", lambda: 1_798_484_400.9)
+    raw: dict[str, object] = {"lot": {"amp": 16, "dyn": 32, "sta": 16, "ts": 0}}
+    assert NUMBER["load_balancing_static_limit"].write(25, raw) == {
+        "amp": 16, "dyn": 32, "sta": 25, "ts": 1_798_484_400}

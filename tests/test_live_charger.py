@@ -15,7 +15,8 @@ import aiohttp
 import pytest
 
 from conftest import live_or_skip, live_setting
-from goe_connect import Charger, GoeClient, redact, unnamed
+from goe_connect import DETAILS, Charger, GoeClient, redact, unnamed
+from goe_connect._settings import ALL
 from goe_connect._state import KEYS
 
 HOST = live_setting("GOE_HOST")
@@ -48,3 +49,14 @@ async def test_every_value_is_known(live: Charger) -> None:
     print(f"  {len(raw)} values, not named by go-e: {unnamed(raw)}")
     assert [key for key in KEYS if key not in raw] == []
     assert len(redact(raw)) == len(raw)
+
+
+async def test_every_setting_and_detail_is_understood(live: Charger) -> None:
+    values = (await live.update()).values
+    lacking = [one.name for one in (*ALL, *DETAILS) if not one.exists(values)]
+    print(f"  not on this charger: {lacking}")
+    for one in (*ALL, *DETAILS):
+        if one.name != "name":
+            print(f"  {one.name:34} {one.read(values)}")
+    unknown = [one.name for one in ALL if one.exists(values) and one.read(values) is None]
+    assert unknown == []

@@ -148,7 +148,8 @@ async def test_an_update_reads_what_the_state_is_made_of(
     client: GoeClient, charger: SimulatedCharger
 ) -> None:
     reading = await Charger(client).update()
-    assert charger.asked == [KEYS]
+    assert charger.asked[0] == KEYS
+    assert not {key for keys in charger.asked[1:] for key in keys or ()} & set(KEYS)
     assert reading.state.serial == "123456"
     assert reading.status is ChargingStatus.WAITING_FOR_CHEAPER_POWER
     assert reading.car_connected

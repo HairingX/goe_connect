@@ -1,9 +1,7 @@
 # goe_connect
 
 An async Python library for go-e EV chargers, over the charger's local HTTP API. It says what the
-charger is doing, when it means to charge, and every value it has.
-
-It only reads: nothing is ever changed on the charger.
+charger is doing, when it means to charge, and every value it has, and it sets the charger.
 
 It is what the Home Assistant integration
 [go-e Connect](https://github.com/HairingX/ha_goe_connect) is built on.
@@ -49,6 +47,30 @@ charger itself does not.
 - `Reading.plan` is the charger's own plan in the ready-by mode, Daily Trip in go-e's app: the
   hours it has chosen, how long it means to charge, and the deadline.
 - A value the charger did not give is `None`. Nothing from an earlier reading is filled in.
+
+## Setting the charger
+
+```python
+from goe_connect import NUMBERS, Charger
+
+CURRENT = next(setting for setting in NUMBERS if setting.name == "charging_current")
+
+
+async def slower(charger: Charger) -> None:
+    reading = await charger.update()
+    print("now", CURRENT.read(reading.values), "of", CURRENT.highest(reading.values), "A")
+    await charger.set(CURRENT, 10)
+```
+
+- What can be set is in `NUMBERS`, `SWITCHES`, `CHOICES`, `TIMES` and `TEXTS`, each with its limits
+  and unit. `exists()` tells whether a charger has it.
+- `Charger.set()` returns when the charger has the new value. A value the charger cannot have is a
+  `ValueError` and is not sent; `RefusedError` has the charger's own words, and `NotTakenError` is a
+  charger that said yes and changed nothing.
+- `Charger.run()` does one of `ACTIONS`, such as ending a pause.
+- `Charger.send_power()` tells the charger the house's power, for charging with surplus solar power.
+- `DETAILS` are the values that can only be read. The limits of the grid and the ground check are
+  among them: the electrician sets those.
 
 ## Finding out what a value means
 

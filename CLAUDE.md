@@ -8,18 +8,25 @@ An async client for go-e EV chargers, over their local HTTP API. The Home Assist
 - What a real charger was measured to do is the source of truth, then go-e's own lists of values.
   `docs/protocol.md` says what is known, and for each point whether it was measured, stated by
   go-e or is assumed. No other project's code or text is copied into the repository.
-- It reads only. `/api/set` is not used anywhere; a test checks it.
-- A reading is one answer from the charger. Nothing from an earlier answer is ever mixed into it:
-  an old meter reading shown as new makes Home Assistant count the whole meter again.
+- The charger is set through `Charger` only: it checks the value against the charger's own limits,
+  sends it, and reads it back until the charger has it. A setting is one line in a table of
+  `_settings.py`; nothing else knows what a value looks like.
+- What the electrician sets by the rules of the grid can be read and not set, and so can what would
+  lose the connection to the charger, a password or a card.
+- A reading's state, status and plan are one answer from the charger. Nothing from an earlier answer
+  is ever mixed into them: an old meter reading shown as new makes Home Assistant count the whole
+  meter again. The settings and details can be half a minute older, never more.
+- What others report counts as known when go-e says so, when two saw it independently, or when it
+  was measured here. Else it is in `docs/protocol.md` as reported, and the code does not lean on it.
 - A value that is missing or of the wrong kind is None, never 0 and never guessed.
 - Calculations are plain functions and classes without a connection, each tested by itself. The
   status is tested by replaying a real charger's nights.
 - `_keys.py` decides what is private. A new value that names a person, a place, a network, a card
   or the charger goes in `PRIVATE` in the same change.
 - `example.json` is a real charger's answer with the private values replaced.
-- The live tests (`tests/test_live_*.py`) only read `/api/status`.
+- The live tests (`tests/test_live_*.py`) only read: they never call `/api/set`.
 - Every branch of the package is covered too, not only every line (`branch = true`).
-- aiohttp is the only runtime dependency, and nothing is imported from Home Assistant.
+- aiohttp, with the yarl it is built on, is the only runtime dependency, and nothing is imported from Home Assistant.
 - The integration `HairingX/ha_goe_connect` is developed together with this library on a branch of
   the same name in each repository: its CI then tests with this library's branch.
 

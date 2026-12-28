@@ -5,8 +5,10 @@ import json
 from collections.abc import Iterable, Mapping
 from math import isfinite
 from typing import cast
+from urllib.parse import quote
 
 import aiohttp
+from yarl import URL
 
 DEFAULT_TIMEOUT = 15.0
 """Seconds a request may take."""
@@ -29,16 +31,37 @@ class ResponseError(GoeError):
     """
 
 
+class RefusedError(GoeError):
+    """The charger said no to being set."""
+
+
+class NotTakenError(GoeError):
+    """The charger said yes to being set, and still has another value."""
+
+
+LONGEST_QUERY = 400
+"""Characters asked for at once. A charger answered 456 and refused 592 with HTTP 414."""
+
+
+def _portions(keys: Iterable[str]) -> list[str]:
+    """The keys, joined, in as few portions as a charger takes."""
+    portions = [""]
+    for key in dict.fromkeys(keys):
+        longer = f"{portions[-1]},{key}" if portions[-1] else key
+        if portions[-1] and len(longer) > LONGEST_QUERY:
+            portions.append(key)
+        else:
+            portions[-1] = longer
+    return portions
+
+
 def _finite(text: str) -> float | None:
     number = float(text)
     return number if isfinite(number) else None
 
 
 class GoeClient:
-    """Reads one go-e charger, on a session its owner keeps.
-
-    It only reads: the API's address for changing a setting is never used.
-    """
+    """Reads and sets one go-e charger, on a session its owner keeps."""
 
     def __init__(
         self, session: aiohttp.ClientSession, host: str, *, timeout: float = DEFAULT_TIMEOUT
@@ -58,30 +81,64 @@ class GoeClient:
 
         Args:
             keys: the values to read; every value the charger has when not given, which costs
-                the charger more.
+                the charger more. More than it takes at once are asked for one portion after the
+                other, so those are not from the same moment.
         """
-        wanted = None if keys is None else ",".join(keys)
+        if keys is None:
+            return await self._status("")
+        found: dict[str, object] = {}
+        for portion in _portions(keys):
+            found |= await self._status(f"filter={quote(portion, safe=',')}")
+        return found
+
+    async def write(self, values: Mapping[str, object]) -> None:
+        """Set values by their API key, each in the charger's own form.
+
+        This is the bare API: nothing is checked first. `Charger.set` checks, and sees that the
+        charger has taken it.
+
+        Raises:
+            RefusedError: the charger did not say yes to every one of them.
+        """
+        # Written out here, as aiohttp makes a space a plus sign, which only a web form means so.
+        # Without spaces of its own, as a charger has room for about 250 characters of each value.
+        status, answer = await self._get("set", "&".join(
+            f"{quote(key)}={quote(json.dumps(value, separators=(',', ':'), ensure_ascii=False, allow_nan=False), safe=':,')}"
+            for key, value in values.items()))
+        refused = {key: answer.get(key, f"HTTP {status}, no answer") for key in values
+                   if answer.get(key) is not True}
+        if refused:
+            raise RefusedError(", ".join(f"{key}: {why}" for key, why in refused.items()))
+
+    async def _status(self, query: str) -> Mapping[str, object]:
+        status, found = await self._get("status", query)
+        # A charger without one of the values asked for answers 400, with all the others in it.
+        if status not in (200, 400) or not found:
+            raise ResponseError(f"HTTP {status}, not an object of values")
+        return found
+
+    async def _get(self, what: str, query: str) -> tuple[int, dict[str, object]]:
+        address = f"http://{self._host}/api/{what}"
         try:
+            url = URL(f"{address}?{query}" if query else address, encoded=True)
             async with self._session.get(
-                f"http://{self._host}/api/status",
-                params=None if wanted is None else {"filter": wanted},
-                timeout=aiohttp.ClientTimeout(total=self._timeout),
+                url, timeout=aiohttp.ClientTimeout(total=self._timeout),
             ) as response:
                 status, text = response.status, await response.text()
         except TimeoutError as err:
             raise CannotConnectError(f"no answer within {self._timeout:g} s") from err
         except UnicodeDecodeError as err:
             raise ResponseError("the answer is not text") from err
-        except (aiohttp.ClientError, OSError, UnicodeEncodeError) as err:
-            # A host name that cannot be written as one gives the UnicodeEncodeError.
-            raise CannotConnectError(repr(err)) from err
+        except (aiohttp.ClientError, OSError, ValueError) as err:
+            # A host name that cannot be written as one gives the ValueError. The error is named
+            # without its text, which can hold what was sent.
+            raise CannotConnectError(type(err).__name__) from err
         try:
             # Python also reads NaN and Infinity, which are no JSON and no measurements.
             found: object = json.loads(
                 text, parse_constant=lambda _: None, parse_float=_finite)
         except (ValueError, RecursionError) as err:
             raise ResponseError(f"HTTP {status}, not JSON") from err
-        # A charger without one of the values asked for answers 400, with all the others in it.
-        if status not in (200, 400) or not isinstance(found, dict) or not found:
+        if not isinstance(found, dict):
             raise ResponseError(f"HTTP {status}, not an object of values")
-        return cast(dict[str, object], found)
+        return status, cast(dict[str, object], found)

@@ -19,6 +19,45 @@ go-eCharger-API-v2.
 - A charger with a mobile connection only has no address on the local network (stated, manual: Modbus
   and MQTT need Wi-Fi for that reason).
 - Before firmware 51.4 the filter had another form (stated).
+- The address of a request has a longest length, which go-e does not document: 456 characters after the question mark
+  were answered and 592 gave HTTP 414 (measured). An owner got 414 for a certificate (#125), and
+  go-e's staff says the length only has room for the prices of two hours (#152). The library asks
+  for 400 at once.
+
+## Setting
+
+- `GET /api/set?key=value`, each value as JSON (stated). The answer is an object with `true` for
+  each key that was taken and a text for each that was not. With one that was not, it is HTTP 500,
+  and the others in it are taken all the same (reported with the answers, #4, #27, #86).
+- Each value has room for about 250 characters as it is written in the address: 241 work and 260 give
+  `httpd_query_key_value() failed with ESP_ERR_HTTPD_RESULT_TRUNC`. A schedule sent back as it was
+  given, with seconds, is too long; without them it is taken (reported by two owners with the
+  answers, #303 and discussion 298). The number is worked out from what they sent.
+- `#` starts another part of an address and has to be written `%23` (stated, #20). A space is
+  written `%20`, as in go-e's own examples; another project found that the charger does not take
+  the spaces its web library wrote as `+` (reported).
+- Setting often does not wear the charger out: from V3 on the memory has no such limit (stated, #23,
+  #112).
+- Setting `lmo` to 3 sets `frc` to 0 (reported by two owners, #306 and ha-goecharger-api2#82). `frc`
+  also goes back to 0 when the car is unplugged (stated, #6).
+- `amp` above `ama` was taken by a charger through go-e's cloud (reported, #341), so the library
+  checks it before it sends.
+- `lot` has a `ts`, the unix time it was set. go-e's cloud compares it to tell the newest from an
+  older one, so it is set along (stated, #111).
+- `tcl`, the temporary current, is null again about 10 minutes after it was last set; setting the
+  same value again counts (stated; reported as measured on 59.4, ha-goecharger-api2#177).
+- `loty` is read as 0 or 1 and set as false or true (stated).
+- `rst` restarts only when it is `true` (reported, #165).
+- `ids` takes the house's power. Each of its three numbers can be left out (stated); it has to come
+  about every 5 seconds, and can be read for 10 (stated in go-e's older list).
+- `awpl` takes a price list, but only about two hours of it fit in an address, so it is not
+  supported.
+- From firmware 60 go-e's app has another scheduler, `sch_rules`, which go-e does not document. The
+  three schedules here are those of firmware 59.4 and before.
+- The ground check, `nmo`, needs a restart to count (reported, #165). It and the limits of the grid are
+  for the electrician: they are read and not set.
+- The moments, such as `lccfc`, `lbp`, `lwf` and `clea`, are milliseconds on the clock of `rbt`. For
+  `lwf` and `clea`, which go-e calls ages, that fits a connection lost at the same moment (measured once).
 
 ## What the charger is doing
 
