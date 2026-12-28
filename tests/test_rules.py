@@ -52,6 +52,7 @@ async def test_rules_are_added_changed_and_taken_away(
     assert rules(charger.values) == (NIGHT, NIGHT)
     await one.set_rule(1, None)
     assert rules((await one.update()).values) == (NIGHT,)
+    assert await one.read_rules() == (NIGHT,)
 
 
 @pytest.mark.parametrize(("number", "rule"), [(0, NIGHT), (3, NIGHT), (2, None)])

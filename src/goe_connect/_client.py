@@ -32,6 +32,10 @@ class ResponseError(GoeError):
     """
 
 
+class NotAChargerError(ResponseError):
+    """What answered is not a go-e charger, or one that does not say what it is."""
+
+
 class RefusedError(GoeError):
     """The charger said no to being set."""
 

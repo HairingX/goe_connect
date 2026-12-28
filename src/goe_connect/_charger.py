@@ -8,12 +8,18 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import cast
 
-from ._client import CannotConnectError, GoeClient, NotTakenError, ResponseError
+from ._client import (
+    CannotConnectError,
+    GoeClient,
+    NotAChargerError,
+    NotTakenError,
+    ResponseError,
+)
 from ._details import DETAILS
 from ._firmware import KEY as FIRMWARE_KEY
 from ._firmware import number, offered
 from ._plan import ChargingPlan
-from ._rules import MOST_RULES, Rule
+from ._rules import MOST_RULES, Rule, rules
 from ._settings import ACTIONS, ALL, RULES, Action, NotPossibleError, Setting
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
@@ -98,9 +104,9 @@ class Charger:
         raw = await self._client.read(KEYS)
         state = parse_state(raw)
         if state.serial is None:
-            raise ResponseError("the answer has no serial number")
+            raise NotAChargerError("the answer has no serial number, sse")
         if "car" not in raw:
-            raise ResponseError("it is another device of go-e's, not a charger")
+            raise NotAChargerError("the answer has no car, as from another device of go-e's")
         now, changes = self._clock(), self._changes
         ran = raw.get("rbt")
         # After a restart the moments that were read before are on another clock.
@@ -133,6 +139,10 @@ class Charger:
             await self._write(there.key, wanted)
             await self._taken(there.key, lambda now: setting.same(value, there.read(now)),
                               setting.name)
+
+    async def read_rules(self) -> tuple[Rule | None, ...] | None:
+        """The rules of the scheduler of firmware 60 as they are now; None without the scheduler."""
+        return rules(await self._client.read((RULES, EVERY_CHARGER)))
 
     async def set_rule(self, number: int, rule: Rule | None) -> None:
         """Set one rule of the scheduler of firmware 60, or take it away.
