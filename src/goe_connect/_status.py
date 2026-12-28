@@ -1,6 +1,7 @@
 """What the charger is doing, in one word."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
 from enum import StrEnum
 
@@ -37,6 +38,10 @@ class ChargingStatus(StrEnum):
     WAITING_FOR_CHEAPER_POWER = "waiting_for_cheaper_power"
     """The charger waits for the hours it has chosen before the ready-by time."""
     WAITING_FOR_PRICE_LIMIT = "waiting_for_price_limit"
+    WAITING_FOR_SCHEDULE = "waiting_for_schedule"
+    """The charger's own scheduler does not allow charging now."""
+    WAITING_FOR_ACTIVATION = "waiting_for_activation"
+    """A person must release the charge, with a card or in go-e's app."""
     PAUSED = "paused"
     """A person has stopped it."""
     DONE = "done"
@@ -49,6 +54,14 @@ class ChargingStatus(StrEnum):
 def offers_power(state: ChargerState) -> bool:
     """Whether the car may take power now: as the charger says, else as its reason does."""
     return state.reason in OFFERS if state.offers_power is None else state.offers_power
+
+
+HELD_BY: Mapping[Reason | None, ChargingStatus] = {
+    Reason.FORCED_OFF: ChargingStatus.PAUSED,
+    Reason.SCHEDULE: ChargingStatus.WAITING_FOR_SCHEDULE,
+    Reason.ACCESS_CONTROL: ChargingStatus.WAITING_FOR_ACTIVATION,
+}
+"""The reasons that have a status of their own."""
 
 
 class StatusTracker:
@@ -118,8 +131,8 @@ class StatusTracker:
     def _waiting(state: ChargerState) -> ChargingStatus:
         """The status of a connected car that takes no power and is not known to be full."""
         reason = state.reason
-        if reason is Reason.FORCED_OFF:
-            return ChargingStatus.PAUSED
+        if reason in HELD_BY and state.offers_power is not True:
+            return HELD_BY[reason]
         pause = reason is Reason.MINIMUM_PAUSE
         if reason is Reason.READY_BY_WAITING or (pause and state.mode is Mode.READY_BY):
             delivered = (state.session_energy is not None and state.wanted_energy is not None

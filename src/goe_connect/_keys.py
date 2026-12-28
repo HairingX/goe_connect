@@ -14,7 +14,7 @@ NAMED = frozenset("""
     facacs ferm ffb fhz fmt fna frc frm fsc fse fsi fsp fsptws fst fup fwc fwv fzf gmtr gsa
     hai hla host hsa ido ids inva isgo iso2en la1 la3 lbl lbp lbr lccfc lccfi lcctc lck lcs
     led lfspt lmo lmsc loa loc loe lof log lop lopr lot loty lpc lpsc lrc lri lrn lrr lse
-    lto lwf map mca mcc mcca mce mci mcpd mcpea mcr mcs mcu men mhe mht mia mlr mlra mmp
+    lto lwf map mca mcc mcca mce mci mcpd mcpea mcr mcs mcu men mfw mhe mht mia mlr mlra mmp
     modelStatus mptwt mpwst mqcn mqg mqss msb msp msr mstr mstw mtp nif nld nmo nrg ocppa
     ocppaa ocppai ocppao ocppc ocppca ocppcc ocppck ocppcm ocppcn ocppcs ocppd ocppdp ocppe
     ocppf ocppfai ocppff ocppg ocpph ocppi ocppla ocpple ocpplea ocpplo ocppmp ocppr ocpprl
@@ -34,7 +34,7 @@ PRIVATE = frozenset("""
     c0i c0n c1i c1n c2i c2n c3i c3n c4i c4n c5i c5n c6i c6n c7i c7n c8i c8n c9i c9n cak
     cards ccd cce ccw cert cle ctrls data dll dns dsrc evt fna gsa host iccid imei imsi log
     lri mcu mht mia mlr mtp ocppcc ocppck ocppd ocpple ocppsc ocppti ocpptt ocppu pass pco
-    scan smd sock sse tsi txt wcb wfb wifis wpb wsl wsm
+    scan smd sock sse tsi wcb wfb wifis wpb wsl wsm
 """.split())
 """Values that name a person, a place, a network, a card or the charger itself, or give access."""
 

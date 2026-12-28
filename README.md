@@ -12,8 +12,10 @@ It is what the Home Assistant integration
 
 | Charger | Tested on a real one |
 |---|---|
-| go-eCharger V5, firmware 59.4 | yes |
-| Other go-e chargers with the local HTTP API v2 | no |
+| Gemini 2.0 and Gemini flex 2.0 (V5) | yes, with firmware 59.4 |
+| Gemini and Gemini flex (V4) | no |
+| HOME+ and HOMEfix (V3) | no |
+| CORE and PRO | no |
 
 The local HTTP API is off until it is switched on in go-e's app.
 
@@ -44,7 +46,7 @@ charger itself does not.
 
 - `Reading.status` tells waiting for cheaper power from done. The charger's own car state says
   "complete" for both.
-- `Reading.plan` is the charger's own plan in the ready-by mode, which go-e's app calls a trip: the
+- `Reading.plan` is the charger's own plan in the ready-by mode, Daily Trip in go-e's app: the
   hours it has chosen, how long it means to charge, and the deadline.
 - A value the charger did not give is `None`. Nothing from an earlier reading is filled in.
 

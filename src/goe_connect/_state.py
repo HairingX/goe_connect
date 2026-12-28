@@ -30,11 +30,11 @@ class Mode(IntEnum):
     """What decides when the charger offers power."""
 
     DEFAULT = 3
-    """At once."""
+    """At once; Basic in go-e's app."""
     PRICE = 4
-    """While the price is below the limit."""
+    """While the price is below the limit, or with solar power; Eco in go-e's app."""
     READY_BY = 5
-    """In the cheapest hours before a time of day; go-e's app calls it a trip."""
+    """In the cheapest hours before a time of day; Daily Trip in go-e's app."""
 
 
 class Force(IntEnum):

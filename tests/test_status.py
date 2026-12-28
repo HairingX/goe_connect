@@ -123,7 +123,8 @@ def test_a_minimum_pause_in_the_default_mode_passes_by_itself() -> None:
 
 
 @pytest.mark.parametrize(("reason", "status"), [
-    (4, S.PAUSED), (6, S.DONE), (1, S.BLOCKED), (2, S.BLOCKED), (5, S.BLOCKED), (27, S.BLOCKED),
+    (4, S.PAUSED), (6, S.DONE), (1, S.BLOCKED), (2, S.WAITING_FOR_ACTIVATION),
+    (5, S.WAITING_FOR_SCHEDULE), (27, S.BLOCKED),
     (30, S.BLOCKED), (99, S.BLOCKED), (26, S.ERROR), (23, S.WAITING_FOR_CAR),
     (29, S.WAITING_FOR_CAR), (40, S.WAITING_FOR_CAR), (41, S.BLOCKED), (0, S.BLOCKED),
 ])
@@ -190,9 +191,11 @@ def test_a_charger_that_restarted_has_a_new_clock() -> None:
     assert night.at("00:01:40") is S.DONE
 
 
-@pytest.mark.parametrize("reason", [1, 2, 5, 27])
-def test_a_car_that_is_held_back_is_not_waited_for(reason: int) -> None:
-    assert Night().at("01:00:00", car=WAIT_CAR, reason=reason) is S.BLOCKED
+@pytest.mark.parametrize(("reason", "status"), [
+    (1, S.BLOCKED), (2, S.WAITING_FOR_ACTIVATION), (4, S.PAUSED), (5, S.WAITING_FOR_SCHEDULE),
+    (27, S.BLOCKED)])
+def test_a_car_that_is_held_back_is_not_waited_for(reason: int, status: S) -> None:
+    assert Night().at("01:00:00", car=WAIT_CAR, reason=reason) is status
 
 
 def test_a_waiting_car_without_any_reason() -> None:

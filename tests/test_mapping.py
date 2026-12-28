@@ -103,6 +103,11 @@ def test_a_private_zero_is_hidden_too() -> None:
     assert redact({"lri": 0}) == {"lri": REDACTED}
 
 
+def test_a_waiting_time_is_not_private() -> None:
+    """`txt` is how long the charger waits for a car after a card was shown."""
+    assert redact({"txt": 60}) == {"txt": 60}
+
+
 def test_a_private_value_go_e_does_not_name_is_still_pointed_out() -> None:
     assert unnamed({"imei": 1}) == ("imei",)
     assert "psm" in NAMED
