@@ -54,10 +54,7 @@ def test_no_real_ip_mac_or_email_address_is_tracked(name: str, text: str) -> Non
     assert (addresses, macs, emails) == ([], [], set()), name
 
 
-
-def test_the_charger_is_never_changed() -> None:
-    sources = "\n".join(path.read_text(encoding="utf-8")
-                        for path in (ROOT / "src" / "goe_connect").glob("*.py"))
-    assert "/api/status" in sources
-    assert "/api/set" not in sources
-    assert ".post(" not in sources and ".put(" not in sources
+def test_the_charger_is_set_in_one_place_only() -> None:
+    written = {path.name: text.count("_client.write(") for path in (ROOT / "src" / "goe_connect").glob("*.py")
+               if "_client.write(" in (text := path.read_text(encoding="utf-8"))}
+    assert written == {"_charger.py": 2}

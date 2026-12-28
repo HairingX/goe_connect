@@ -19,6 +19,90 @@ go-eCharger-API-v2.
 - A charger with a mobile connection only has no address on the local network (stated, manual: Modbus
   and MQTT need Wi-Fi for that reason).
 - Before firmware 51.4 the filter had another form (stated).
+- The address of a request has a longest length, which go-e does not document: 456 characters after the question mark
+  were answered and 592 gave HTTP 414 (measured). An owner got 414 for a certificate (#125), and
+  go-e's staff says the length only has room for the prices of two hours (#152). The library asks
+  for 400 at once.
+
+## Setting
+
+- `GET /api/set?key=value`, each value as JSON (stated). The answer is an object with `true` for
+  each key that was taken and a text for each that was not. With one that was not, it is HTTP 500,
+  and the others in it are taken all the same (reported with the answers, #4, #27, #86).
+- Each value has room for about 250 characters as it is written in the address: 232 work and 260 give
+  `httpd_query_key_value() failed with ESP_ERR_HTTPD_RESULT_TRUNC`. A schedule sent back as it was
+  given, with seconds, is too long (reported by two owners with the answers, #303 and discussion 298);
+  without them, as 232 characters, it is taken (measured). The longest schedule is 241, which is
+  assumed to fit.
+- `#` starts another part of an address and has to be written `%23` (stated, #20). A space is
+  written `%20`, as in go-e's own examples; another project found that the charger does not take
+  the spaces its web library wrote as `+` (reported).
+- Setting often does not wear the charger out: from V3 on the memory has no such limit (stated, #23,
+  #112).
+- Setting `lmo` to 3 sets `frc` to 0 (reported by two owners, #306 and ha-goecharger-api2#82). `frc`
+  also goes back to 0 when the car is unplugged (stated, #6).
+- `amp` above `ama` was taken by a charger through go-e's cloud (reported, #341), so the library
+  checks it before it sends.
+- `lot` has a `ts`, the unix time it was set. go-e's cloud compares it to tell the newest from an
+  older one, so it is set along (stated, #111).
+- `tcl`, the temporary current, is null again about 10 minutes after it was last set; setting the
+  same value again counts (stated; reported as measured on 59.4, ha-goecharger-api2#177).
+- `loty` is read as 0 or 1 and set as false or true (stated).
+- `rst` restarts when it is `true` (reported, #165) or 1 (reported, #53, #81).
+- `ids` takes the house's power. Each of its three numbers can be left out (stated); it has to come
+  about every 5 seconds, and can be read back for 10 (stated in go-e's older list). Whether the charger
+  forgets the last numbers when no more come is reported both ways.
+- `awpl` takes a price list, but only about two hours of it fit in an address, so it is not
+  supported.
+- Each `la1` and `la3`, the limits with an adapter, is set to 16 A at most: that is what the plug of
+  an adapter is made for, and `adi` says the same (stated).
+- `cards` is a list. With empty objects before it, one card is changed alone (stated). `lrn` 0 to 9
+  learns the card that was read last into that place, and `del` clears a place (stated).
+  go-e's older list says that `cards` was removed with firmware 60.0 for `c0n`, `c0e` and `c0i`, and
+  its list for 60.4 has both. It was gone in 60.0 and 60.1 and is back from 60.2 (reported, #305).
+  Whichever a charger gives is used.
+- `ocu` lists the firmware the charger offers, with `BETA` or `OUTDATED` after those that are so
+  (measured). `oct` installs one, by the name it has in `ocu` (stated in the older list). Not tried here.
+- A charger is taken to have started again when `rbt` is lower than before (assumed).
+- `utc` can be set (stated). The form is taken to be the one it is read in (assumed).
+- `mcu`, the MQTT server, holds the user and the password, and is read back with both (reported,
+  #296). A password with an `@` in it does not work: it is
+  refused as it is, and written `%40` the login fails (stated, #258). `mtp`, the topic, has to end with
+  `/`, or the server drops the connection (stated, #231).
+- `fsp` is called writable in go-e's list, but the charger says itself that it only shows the state
+  and that `psm` is the one to set (reported with its answer, #31).
+- From firmware 60 go-e's app has another scheduler, `sch_rules`, which go-e does not document: up to
+  ten of `{"enabled", "weekdays", "begin": [h, m, s], "end": [h, m, s], "control"}`, with bit 1 for
+  Sunday and on to 64 for Saturday (reported by two with such chargers, ha-goecharger-api2#195).
+  The three older schedules count only while it is empty (the same two). Two rules fit in a request.
+- `trx` 0 starts without a card and 1 to 10 books the energy on that card (stated, #118); null ends
+  it (stated, discussion 195). While a card is required and none was used, `frc` does nothing (stated,
+  #218).
+- For surplus solar power the mode has to be Eco or Daily Trip (stated, #207) and `acp` on, or the
+  charger never stops for a cloud (stated, #171, #226).
+- `txt` is in ms, though go-e does not say so: a charger that waits 120 s gives 120000 (reported by
+  two, #116 and a V4 with 60.6).
+- From firmware 61.0 a charger gives null for what its model does not have, where it left it out
+  before (reported with a table, #359).
+- The local API has stopped answering when it was asked for much and often (reported by several,
+  #287, #299). After a setting only that value and the state are read again.
+- The ground check, `nmo`, needs a restart to count (reported, #165). It and the limits of the grid are
+  for the electrician: they are read and not set.
+- The moments, such as `lccfc`, `lbp`, `lwf` and `clea`, are milliseconds on the clock of `rbt`. For
+  `lwf` and `clea`, which go-e calls ages, that fits a connection lost at the same moment (measured once).
+
+### Not set, and why
+
+| Values | Why |
+|---|---|
+| `nmo`, `gmtr`, `rmaf`, `rmav`, `rmif`, `rmiv`, `rsre`, `rsrr`, `ufa`, `ufe`, `ufm`, `ufs`, `uve`, `uvs`, `uvt`, `pgr`, `pdi` | The ground check protects lives, and the rest is set by the rules of the grid. They are for the electrician, and can be read. |
+| `hai`, `hsa` | They switch off the very API this is sent over, or lock it with a password. |
+| `wifis`, `delw`, and the hotspot's name and password | One mistake, and the charger is off the network. They hold passwords. |
+| `awpl`, `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc` | A price list and certificates do not fit in a request. |
+| `pco`, `gsa`, `rsa`, `ocppti`, `ocppfai` | The charger, its controller or the factory writes them for itself. |
+| `smd` | Nobody has said what form it takes (discussion 290). |
+| The number of a card | `lrn` learns it from the card. |
+| `fsp` | It only shows a state. |
 
 ## What the charger is doing
 
@@ -59,6 +143,15 @@ go-e calls it `nextTripPlanData` and explains none of it.
   first and dearest (measured).
 - The charger works its decision out again every second and does not promise the plan (stated, #260).
 - It is given in other modes and without a car too, but only counts in the ready-by mode.
+
+## Where go-e's lists disagree
+
+The lists for 59.4 and 60.4 are followed, not the older one:
+
+- `wst` has connecting 7, disconnecting 8, no module 9 and waiting for an address 10. In the older
+  list there is no 7, and they are 8, 9 and 10.
+- `tls` is the moment the test charging started. In the older list it is true or false.
+- `lrc` is a card's index, which counts from 0, while `trx` is the index and 1.
 
 ## Energy
 
