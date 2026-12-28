@@ -7,14 +7,14 @@ from typing import cast
 KEY = "ocu"
 
 
-def _number(version: str) -> str:
+def number(version: str) -> str:
     """The number in what a charger calls a version, such as `V 057.1 OUTDATED`."""
     words = [word for word in version.split() if word[:1].isdigit()]
     return words[0].lstrip("0") if words else ""
 
 
-def _in_order(number: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in number.split(".") if part.isdigit())
+def _in_order(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split(".") if part.isdigit())
 
 
 def offered(raw: Mapping[str, object]) -> dict[str, str]:
@@ -22,10 +22,11 @@ def offered(raw: Mapping[str, object]) -> dict[str, str]:
     found = raw.get(KEY)
     names = [name for name in cast(list[object], found) if isinstance(name, str)] if isinstance(
         found, list) else []
-    return {number: name for name in names if (number := _number(name))}
+    return {found_number: name for name in names if (found_number := number(name))}
 
 
 def newest(raw: Mapping[str, object]) -> str | None:
     """The number of the newest version that is neither a beta nor outdated."""
-    finished = [number for number, name in offered(raw).items() if len(name.split()) == 1]
+    finished = [each for each, name in offered(raw).items()
+                if not {"BETA", "OUTDATED"} & set(name.upper().split())]
     return max(finished, key=_in_order, default=None)

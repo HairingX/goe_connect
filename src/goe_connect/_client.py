@@ -10,6 +10,8 @@ from urllib.parse import quote
 import aiohttp
 from yarl import URL
 
+from ._settings import NotPossibleError
+
 DEFAULT_TIMEOUT = 15.0
 """Seconds a request may take."""
 
@@ -41,6 +43,11 @@ class NotTakenError(GoeError):
 
 LONGEST_QUERY = 400
 """Characters asked for at once. A charger answered 456 and refused 592 with HTTP 414."""
+
+
+LONGEST_VALUE = 241
+"""Characters one value may have, as it is written in the address. That many were taken, and 260
+were not."""
 
 
 def _portions(keys: Iterable[str]) -> list[str]:
@@ -98,13 +105,18 @@ class GoeClient:
         charger has taken it.
 
         Raises:
+            NotPossibleError: a value is longer than the charger has room for. Nothing was sent.
             RefusedError: the charger did not say yes to every one of them.
         """
         # Written out here, as aiohttp makes a space a plus sign, which only a web form means so.
-        # Without spaces of its own, as a charger has room for about 250 characters of each value.
-        status, answer = await self._get("set", "&".join(
-            f"{quote(key)}={quote(json.dumps(value, separators=(',', ':'), ensure_ascii=False, allow_nan=False), safe=':,')}"
-            for key, value in values.items()))
+        written = {key: quote(json.dumps(
+            value, separators=(",", ":"), ensure_ascii=False, allow_nan=False), safe=":,")
+            for key, value in values.items()}
+        for key, text in written.items():
+            if len(text) > LONGEST_VALUE:
+                raise NotPossibleError(key, "too_long")
+        status, answer = await self._get(
+            "set", "&".join(f"{quote(key)}={text}" for key, text in written.items()))
         refused = {key: answer.get(key, f"HTTP {status}, no answer") for key in values
                    if answer.get(key) is not True}
         if refused:

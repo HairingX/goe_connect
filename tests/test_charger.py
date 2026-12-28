@@ -1,13 +1,16 @@
 """Setting a charger, and reading what is set, on the simulated charger."""
 import asyncio
 import json
+from collections.abc import Iterable, Mapping
 from datetime import time
 
+import aiohttp
 import pytest
 
 from goe_connect import (
     ACTIONS,
     CHOICES,
+    DETAILS,
     NUMBERS,
     PRIVATE_TEXTS,
     SWITCHES,
@@ -15,6 +18,7 @@ from goe_connect import (
     TIMES,
     Charger,
     GoeClient,
+    NotPossibleError,
     NotTakenError,
     RefusedError,
     ResponseError,
@@ -36,8 +40,9 @@ ZERO_FEED_IN = next(one for one in SWITCHES if one.name == "zero_feed_in")
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module, "LOOK_AGAIN", 0.001)
     monkeypatch.setattr(module, "TAKES", 0.05)
-    monkeypatch.setattr(module, "LOOK_AFTER_INSTALL", 0.001)
+    monkeypatch.setattr(module, "LOOK_AFTER_START", 0.001)
     monkeypatch.setattr(module, "INSTALLS", 0.05)
+    monkeypatch.setattr(module, "RESTARTS", 0.05)
 
 
 async def test_what_is_set_is_what_the_charger_then_has(
@@ -79,7 +84,7 @@ async def test_a_yes_that_changes_nothing_is_an_error(
         client: GoeClient, charger: SimulatedCharger) -> None:
     charger.values["amp"] = 16
     charger.ignores.add("amp")
-    with pytest.raises(NotTakenError, match="charging_current: set to 10, and it is 16"):
+    with pytest.raises(NotTakenError, match="charging_current"):
         await Charger(client).set(CURRENT, 10)
     assert len(charger.asked) > 2
 
@@ -110,8 +115,27 @@ async def test_two_parts_of_one_value_set_at_once_are_both_kept(
 
 async def test_an_action_is_run_once(client: GoeClient, charger: SimulatedCharger) -> None:
     await Charger(client).run(ACTION["activate"])
-    await Charger(client).run(ACTION["restart"])
-    assert charger.was_set == [("trx", 0), ("rst", True)]
+    assert charger.was_set == [("trx", 0)]
+
+
+async def test_a_restart_is_over_when_the_charger_has_started_again(
+        client: GoeClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "RESTARTS", 5.0)
+    restarting = asyncio.create_task(Charger(client).run(ACTION["restart"]))
+    while not charger.was_set:
+        await asyncio.sleep(0.001)
+    assert charger.was_set == [("rst", True)]
+    asked = len(charger.asked)
+    while len(charger.asked) < asked + 3:
+        await asyncio.sleep(0.001)
+    assert not restarting.done()
+    charger.values["rbt"] = 4000
+    await restarting
+
+
+async def test_a_charger_that_does_not_restart_is_an_error(client: GoeClient) -> None:
+    with pytest.raises(NotTakenError, match="restart"):
+        await Charger(client).run(ACTION["restart"])
 
 
 async def test_an_action_can_be_refused(client: GoeClient, charger: SimulatedCharger) -> None:
@@ -158,9 +182,11 @@ async def test_what_was_set_shows_in_the_next_reading(
     assert ZERO_FEED_IN.read((await one.update()).values) is False
 
 
-async def test_a_question_the_charger_finds_too_long_is_an_error(client: GoeClient) -> None:
-    with pytest.raises(ResponseError, match="HTTP 414"):
-        await client.write({"fna": "x" * 600})
+async def test_letters_that_take_more_room_in_an_address_are_counted_so(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    with pytest.raises(NotPossibleError, match="too long"):
+        await client.write({"fna": "æ" * 60})
+    assert charger.was_set == []
 
 
 async def test_a_value_that_is_left_out_of_the_answer_was_not_set(
@@ -193,9 +219,25 @@ async def test_the_longest_schedule_has_room(client: GoeClient, charger: Simulat
     begin = next(one for one in TIMES if one.name == "schedule_weekdays_1_begin")
     await Charger(client).set(begin, time(22, 58))
     assert begin.read(charger.values) == time(22, 58)
-    with pytest.raises(RefusedError, match="ESP_ERR_HTTPD_RESULT_TRUNC"):
+    sent = len(charger.was_set)
+    with pytest.raises(NotPossibleError, match="sch_week: too long"):
         await client.write({"sch_week": {"control": 1, "ranges": [
             {"begin": moment, "end": moment}] * 2}})
+    assert len(charger.was_set) == sent
+
+
+async def test_the_simulated_charger_has_no_room_for_a_long_value(
+        session: aiohttp.ClientSession, charger: SimulatedCharger) -> None:
+    async with session.get(f"http://{charger.host}/api/set?fna=%22{'x' * 260}%22&amp=10") as answer:
+        assert answer.status == 500
+        said = await answer.json()
+    assert "ESP_ERR_HTTPD_RESULT_TRUNC" in said["fna"] and said["amp"] is True
+
+
+async def test_the_simulated_charger_refuses_a_long_address(
+        session: aiohttp.ClientSession, charger: SimulatedCharger) -> None:
+    async with session.get(f"http://{charger.host}/api/set?fna=%22{'x' * 500}%22") as answer:
+        assert answer.status == 414
 
 
 @pytest.mark.parametrize("text", ["my charger", "#00FF00", 'a "b" & c=d + 100 %', "Blåbærgrød"])
@@ -239,7 +281,7 @@ async def test_a_password_is_never_told_in_an_error(
     with pytest.raises(NotTakenError) as raised:
         await Charger(client).set(server, "mqtt://me:hidden@192.0.2.1:1883")
     assert str(raised.value) == "mqtt_server"
-    with pytest.raises(ValueError, match="does not have the form") as wrong:
+    with pytest.raises(ValueError, match="wrong form") as wrong:
         await Charger(client).set(server, "me:hidden")
     assert "hidden" not in str(wrong.value)
 
@@ -256,19 +298,53 @@ async def test_a_firmware_is_installed_when_it_runs(
     while len(charger.asked) < asked + 3:
         await asyncio.sleep(0.001)
     assert not installing.done()
-    charger.values["fwv"] = "60.6"
+    charger.values["fwv"] = "060.6"
     charger.answer = None
     await installing
 
 
 async def test_a_firmware_that_is_not_offered_is_not_asked_for(
         client: GoeClient, charger: SimulatedCharger) -> None:
-    with pytest.raises(ValueError, match="firmware 99.9 is not offered"):
+    with pytest.raises(ValueError, match="firmware: not there"):
         await Charger(client).install("99.9")
     assert charger.was_set == []
 
 
 async def test_a_firmware_that_never_runs_is_an_error(
         client: GoeClient, charger: SimulatedCharger) -> None:
-    with pytest.raises(NotTakenError, match="firmware 60.6 is not running"):
+    with pytest.raises(NotTakenError, match="firmware"):
         await Charger(client).install("60.6")
+
+
+async def test_after_a_restart_no_moment_from_before_it_is_kept(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    pressed = next(one for one in DETAILS if one.name == "button_pressed")
+    one = Charger(client, clock=lambda: 0.0)
+    assert pressed.read((await one.update()).values) is not None
+    charger.values |= {"rbt": 5000, "lbp": None}
+    assert pressed.read((await one.update()).values) is None
+    charger.values |= {"rbt": None}
+    await one.update()
+
+
+async def test_what_was_read_while_something_was_set_is_not_kept(
+        client: GoeClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch) -> None:
+    one = Charger(client, clock=lambda: 0.0)
+    read = client.read
+    held, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(keys: Iterable[str] | None = None) -> Mapping[str, object]:
+        """The answer to the seldom values is on its way while the switch is set."""
+        found = await read(keys)
+        if keys == module.MORE_KEYS and not held.is_set():
+            held.set()
+            await go_on.wait()
+        return found
+
+    monkeypatch.setattr(client, "read", slow)
+    reading = asyncio.create_task(one.update())
+    await held.wait()
+    await one.set(ZERO_FEED_IN, True)
+    go_on.set()
+    await reading
+    assert ZERO_FEED_IN.read((await one.update()).values) is True

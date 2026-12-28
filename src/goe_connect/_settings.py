@@ -10,11 +10,33 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
-from math import isfinite
+from itertools import permutations
+from math import isclose, isfinite
 from time import time as seconds_since_1970
 from typing import cast, override
 
 type Raw = Mapping[str, object]
+
+
+class NotPossibleError(ValueError):
+    """This charger cannot be set to that. Nothing was sent."""
+
+    def __init__(self, name: str, reason: str, **limits: float) -> None:
+        """What is wrong with a value for the setting `name`.
+
+        Args:
+            reason: `out_of_range`, `not_whole`, `no_choice`, `whole_minutes`, `wrong_form`,
+                `too_long` or `not_there`.
+            limits: `low` and `high` when it is out of range.
+        """
+        text = reason.replace("_", " ")
+        if limits:
+            text += f", it is from {limits['low']:g} to {limits['high']:g}"
+        super().__init__(f"{name}: {text}")
+        self.reason = reason
+        self.limits = limits
+
+
 type Path = tuple[str | int, ...]
 
 
@@ -56,6 +78,8 @@ class Setting[T]:
     """Whether the whole value is a list that is sent with nothing but the change in it."""
     private: bool = False
     """Whether it can hold a password or give access, so that it must not be shown or kept."""
+    either: Setting[T] | None = None
+    """Where a charger without this value has it instead."""
 
     def _of(self, inner: object) -> T | None:
         raise NotImplementedError
@@ -64,12 +88,17 @@ class Setting[T]:
         raise NotImplementedError
 
     def _check(self, value: T, raw: Raw) -> None:
-        """Raise ValueError for a value this charger cannot have."""
+        """Raise NotPossibleError for a value this charger cannot have."""
 
     @property
     def needs(self) -> tuple[str, ...]:
         """The charger's values `write` has to know."""
-        return (self.key,) if self.path else ()
+        own = (self.key,) if self.path or self.either else ()
+        return own + ((self.either.key,) if self.either else ())
+
+    def on(self, raw: Raw) -> Setting[T]:
+        """The setting as this charger has it."""
+        return self.either if self.either and not self._found(raw) else self
 
     def same(self, one: T, other: T | None) -> bool:
         """Whether a charger that was given `one` and says `other` has taken it."""
@@ -77,6 +106,9 @@ class Setting[T]:
 
     def exists(self, raw: Raw) -> bool:
         """Whether this charger has it."""
+        return self.on(raw)._found(raw)
+
+    def _found(self, raw: Raw) -> bool:
         inner: object = raw
         for step in (self.key, *self.path):
             if isinstance(inner, dict) and step in inner:
@@ -90,7 +122,9 @@ class Setting[T]:
 
     def read(self, raw: Raw) -> T | None:
         """What it is set to; None when it is not set, or not in a form that is known."""
-        if not self.exists(raw):
+        if (there := self.on(raw)) is not self:
+            return there.read(raw)
+        if not self._found(raw):
             return None
         inner: object = raw
         for step in (self.key, *self.path):
@@ -104,14 +138,16 @@ class Setting[T]:
             raw: the charger's present values, for what else is in the same value.
 
         Raises:
-            ValueError: `value` is not one it can have.
+            NotPossibleError: `value` is not one it can have.
         """
+        if (there := self.on(raw)) is not self:
+            return there.write(value, raw)
         self._check(value, raw)
         wanted = self._to(value)
         if not self.path:
             return wanted
         if not self.exists(raw):
-            raise ValueError(f"{self.name}: the charger does not have it")
+            raise NotPossibleError(self.name, "not_there")
         if self.sparse:
             place, inside = cast(tuple[int, str], self.path)
             return only(place, {inside: wanted})
@@ -143,6 +179,9 @@ class NumberSetting(Setting[float]):
     """The charger's values that can lower the highest one: `var`, its size, and `ama`, the
     highest current it is set to allow."""
 
+    lowest_on: float = 0
+    """The lowest number but 0, where 0 is something of its own."""
+
     @property
     @override
     def needs(self) -> tuple[str, ...]:
@@ -160,14 +199,17 @@ class NumberSetting(Setting[float]):
 
     @override
     def same(self, one: float, other: float | None) -> bool:
-        # The charger keeps some numbers with fewer digits than it is sent.
-        return other is not None and abs(one - other) < self.step / 2
+        # The charger keeps some numbers with only seven digits.
+        return other is not None and isclose(one, other, rel_tol=1e-6, abs_tol=1e-6)
 
     @override
     def _check(self, value: float, raw: Raw) -> None:
         highest = self.highest(raw)
-        if not isfinite(value) or not self.low <= value <= highest:
-            raise ValueError(f"{self.name}: {value:g} is not from {self.low:g} to {highest:g}")
+        if not isfinite(value) or not self.low <= value <= highest or 0 < value < self.lowest_on:
+            raise NotPossibleError(
+                self.name, "out_of_range", low=self.lowest_on or self.low, high=highest)
+        if self.whole and not isclose(value * self.scale, round(value * self.scale), abs_tol=1e-6):
+            raise NotPossibleError(self.name, "not_whole")
 
     @override
     def _of(self, inner: object) -> float | None:
@@ -216,8 +258,25 @@ class ChoiceSetting(Setting[str]):
     @override
     def _to(self, value: str) -> object:
         if value not in self.choices:
-            raise ValueError(f"{self.name}: {value!r} is not one of {', '.join(self.choices)}")
+            raise NotPossibleError(self.name, "no_choice")
         return self.choices[value]
+
+
+@dataclass(frozen=True, kw_only=True, match_args=False)
+class OrderSetting(ChoiceSetting):
+    """The order of some numbers, named as they are with `_` between."""
+
+    @override
+    def _of(self, inner: object) -> str | None:
+        if not isinstance(inner, list):
+            return None
+        name = "_".join(str(each) for each in cast(list[object], inner))
+        return name if name in self.choices else None
+
+    @override
+    def _to(self, value: str) -> object:
+        super()._to(value)
+        return [int(each) for each in value.split("_")]
 
 
 @dataclass(frozen=True, kw_only=True, match_args=False)
@@ -246,7 +305,7 @@ class TimeSetting(Setting[time]):
     def _to(self, value: time) -> object:
         if self.path:
             if value.second:
-                raise ValueError(f"{self.name}: a schedule has whole minutes only")
+                raise NotPossibleError(self.name, "whole_minutes")
             return {"hour": value.hour, "minute": value.minute}
         return value.hour * 3600 + value.minute * 60 + value.second
 
@@ -273,8 +332,10 @@ class TextSetting(Setting[str]):
     def _to(self, value: str) -> object:
         if self.resets and not value:
             return None
-        if len(value) > self.longest or not re.fullmatch(self.pattern, value):
-            raise ValueError(f"{self.name}: the text does not have the form it must have")
+        if len(value) > self.longest:
+            raise NotPossibleError(self.name, "too_long")
+        if not re.fullmatch(self.pattern, value):
+            raise NotPossibleError(self.name, "wrong_form")
         return value
 
 
@@ -285,13 +346,21 @@ class Action:
     name: str
     key: str
     value: object
-    known_by: Path = ()
-    """Where a charger that has it shows so, when that is not the value itself."""
+    known_by: tuple[Path, ...] = ()
+    """The places one of which a charger that has it gives, when that is not the value itself."""
+    either: Action | None = None
+    """What to do on a charger without the value of this one."""
+    restarts: bool = False
+    """Whether the charger starts again."""
+
+    def on(self, raw: Raw) -> Action:
+        """The action as this charger has it."""
+        return self.either if self.either and self.key not in raw else self
 
     def exists(self, raw: Raw) -> bool:
         """Whether this charger has it."""
-        place = self.known_by or (self.key,)
-        return Setting[object](name=self.name, key=str(place[0]), path=place[1:]).exists(raw)
+        return any(Setting[object](name=self.name, key=str(key), path=path).exists(raw)
+                   for key, *rest in self.known_by or ((self.key,),) for path in (tuple(rest),))
 
     def sent(self) -> object:
         """What the charger is sent."""
@@ -311,6 +380,9 @@ class ClockAction(Action):
 HIGHEST_CURRENT = {11: 16, 22: 32}
 """A, by the kilowatts a charger is made for, its value `var`."""
 
+ADAPTER = 16
+"""A, what the plug of an adapter is made for. A higher limit could set it on fire."""
+
 SIZE, SIZE_AND_LIMIT = ("var",), ("var", "ama")
 
 
@@ -321,18 +393,18 @@ def _currents() -> tuple[NumberSetting, ...]:
         NumberSetting(name="max_current", key="ama", low=6, high=32, unit="A", capped_by=SIZE),
         NumberSetting(name="min_current", key="mca", low=6, high=32, unit="A",
                       capped_by=SIZE_AND_LIMIT),
-        NumberSetting(name="temporary_current", key="tcl", low=0, high=32, unit="A", off=0,
+        NumberSetting(name="temporary_current", key="tcl", low=0, high=32, unit="A", lowest_on=6, off=0,
                       capped_by=SIZE_AND_LIMIT),
         *(NumberSetting(name=f"button_current_{index + 1}", key="clp", path=(index,), low=6,
                         high=32, unit="A", capped_by=SIZE) for index in range(5)),
-        NumberSetting(name="adapter_limit_1_phase", key="la1", low=6, high=32, unit="A"),
-        NumberSetting(name="adapter_limit_3_phase", key="la3", low=6, high=32, unit="A"),
-        NumberSetting(name="load_balancing_fallback", key="lof", low=0, high=32, unit="A"),
+        NumberSetting(name="adapter_limit_1_phase", key="la1", low=6, high=ADAPTER, unit="A"),
+        NumberSetting(name="adapter_limit_3_phase", key="la3", low=6, high=ADAPTER, unit="A"),
+        NumberSetting(name="load_balancing_fallback", key="lof", low=0, high=32, unit="A", lowest_on=6),
         NumberSetting(name="load_balancing_static_limit", key="lot", path=("sta",), low=0, high=4000,
                       unit="A", dated=True),
         NumberSetting(name="load_balancing_dynamic_limit", key="lot", path=("dyn",), low=0,
                       high=4000, unit="A", dated=True),
-        NumberSetting(name="ocpp_fallback_current", key="ocppf", low=0, high=32, unit="A", off=0),
+        NumberSetting(name="ocpp_fallback_current", key="ocppf", low=0, high=32, unit="A", lowest_on=6, off=0),
     )
 
 
@@ -385,8 +457,6 @@ NUMBERS: tuple[NumberSetting, ...] = (
     NumberSetting(name="load_balancing_priority", key="lop", low=0, high=99),
     NumberSetting(name="price_area", key="awc", low=0, high=65_535),
     NumberSetting(name="modbus_port", key="msp", low=1, high=65_535),
-    *(NumberSetting(name=f"phase_mapping_{index + 1}", key="map", path=(index,), low=1, high=3)
-      for index in range(3)),
     *_currents(), *_lengths(), *_powers(),
 )
 
@@ -399,7 +469,7 @@ SWITCHES: tuple[SwitchSetting, ...] = (
         "unlock_at_power_outage": "upo", "led_energy_saving": "lse", "load_balancing": "loe",
         "load_balancing_protected": "lopr", "cloud": "cwe", "hotspot_off_with_cloud": "wda",
         "internet_time": "tse", "energy_set_in_kwh": "esk", "digital_input": "die",
-        "digital_input_inverted": "dii", "tamper_protection": "ten", "send_card_numbers": "rde",
+        "digital_input_inverted": "dii", "digital_input_one_phase": "di1", "tamper_protection": "ten", "send_card_numbers": "rde",
         "mqtt_skip_verification": "mqss", "mqtt_skip_name_check": "mqcn",
         "mqtt_known_authorities": "mqg", "ocpp_skip_verification": "ocppss",
         "ocpp_skip_name_check": "ocppcn", "ocpp_known_authorities": "ocppg",
@@ -439,6 +509,8 @@ CHOICES: tuple[ChoiceSetting, ...] = (
     ChoiceSetting(name="ocpp_meter_values", key="ocppcm", choices={
         "with_transaction": 0, "while_charging": 1}),
     ChoiceSetting(name="iso_15118", key="iso2en", choices={"off": 0, "optional": 1, "forced": 2}),
+    OrderSetting(name="phase_order", key="map", choices={
+        "_".join(order): 0 for order in permutations("123")}),
     *(ChoiceSetting(name=f"schedule_{day}", key=key, path=("control",), choices=SCHEDULE)
       for day, key in DAYS.items()),
 )
@@ -461,11 +533,13 @@ TEXTS: tuple[TextSetting, ...] = (
     *(TextSetting(name=name, key=key, pattern=COLOUR, longest=7) for name, key in {
         "colour_idle": "cid", "colour_waiting": "cwc", "colour_charging": "cch",
         "colour_finished": "cfi"}.items()),
-    *(TextSetting(name=f"card_{number + 1}_name", key="cards", path=(number, "name"), sparse=True)
+    *(TextSetting(name=f"card_{number + 1}_name", key="cards", path=(number, "name"), sparse=True,
+                  either=TextSetting(name=f"card_{number + 1}_name", key=f"c{number}n"))
       for number in range(CARDS)),
 )
 
-ADDRESS = r"[a-z]+://[^\s\x00-\x1f]+"
+ADDRESS = r"([a-z]+://[^\s\x00-\x1f]+)?"
+"""An address, or nothing to have none."""
 
 PRIVATE_TEXTS: tuple[TextSetting, ...] = (
     TextSetting(name="mqtt_server", key="mcu", pattern=ADDRESS, longest=200, private=True),
@@ -479,12 +553,12 @@ PRIVATE_TEXTS: tuple[TextSetting, ...] = (
 
 
 def _card_actions(number: int) -> tuple[Action, ...]:
-    card = ("cards", number)
+    name, card = f"card_{number + 1}", (("cards", number), (f"c{number}n",))
     return (
-        Action(name=f"card_{number + 1}_learn", key="lrn", value=number, known_by=card),
-        Action(name=f"card_{number + 1}_delete", key="del", value=number, known_by=card),
-        Action(name=f"card_{number + 1}_reset_energy", key="cards", value=only(number, {"energy": 0}),
-               known_by=card),
+        Action(name=f"{name}_learn", key="lrn", value=number, known_by=card),
+        Action(name=f"{name}_delete", key="del", value=number, known_by=card),
+        Action(name=f"{name}_reset_energy", key="cards", value=only(number, {"energy": 0}), known_by=card,
+               either=Action(name=f"{name}_reset_energy", key=f"c{number}e", value=0)),
     )
 
 
@@ -497,7 +571,7 @@ ACTIONS: tuple[Action, ...] = (
         "end_delay_after_plugging": "rdple"}.items()),
     ClockAction(name="set_clock", key="utc", value=None),
     *(action for number in range(CARDS) for action in _card_actions(number)),
-    Action(name="restart", key="rst", value=True, known_by=("rbt",)),
+    Action(name="restart", key="rst", value=True, known_by=(("rbt",),), restarts=True),
 )
 
 ALL: Sequence[Setting[float] | Setting[bool] | Setting[str] | Setting[time]] = (

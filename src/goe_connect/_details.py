@@ -7,6 +7,10 @@ from enum import StrEnum
 from ._settings import Path, Raw, Setting
 
 
+LATE = 60_000
+"""ms a moment can be ahead of the clock it is compared to, as the two are read one after the other."""
+
+
 class Kind(StrEnum):
     """What sort of value a detail is."""
 
@@ -27,17 +31,28 @@ class Detail:
     path: Path = ()
     unit: str | None = None
     scale: float = 1
+    offset: float = 0
+    """What is added, as when the charger counts from 0."""
+    either: str | None = None
+    """The key a charger without this value has it under instead."""
     choices: tuple[tuple[str, int], ...] = ()
     """The names of a choice's numbers."""
 
+    def _place(self, raw: Raw) -> _Any:
+        """Where this charger gives it."""
+        place = _Any(name=self.name, key=self.key, path=self.path)
+        if self.either is not None and not place.exists(raw):
+            return _Any(name=self.name, key=self.either)
+        return place
+
     def exists(self, raw: Raw) -> bool:
         """Whether this charger gives it."""
-        return Setting[object](name=self.name, key=self.key, path=self.path).exists(raw)
+        return self._place(raw).exists(raw)
 
     def read(self, raw: Raw) -> float | bool | str | None:
         """The value as a person reads it, a moment as seconds since it; None when it is not
         given or not in a form that is known."""
-        value = _Any(name=self.name, key=self.key, path=self.path).read(raw)
+        value = self._place(raw).read(raw)
         if self.kind is Kind.YES_NO:
             return value if isinstance(value, bool) else None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -46,8 +61,11 @@ class Detail:
             return next((name for name, number in self.choices if number == value), None)
         if self.kind is Kind.SINCE_START:
             now = raw.get("rbt")
-            return max(0.0, now - value) / 1000 if isinstance(now, (int, float)) else None
-        return round(value / self.scale, 6)
+            # A moment that is to come was before the charger last started.
+            if not isinstance(now, (int, float)) or value > now + LATE:
+                return None
+            return max(0.0, now - value) / 1000
+        return round(value / self.scale + self.offset, 6)
 
 
 class _Any(Setting[object]):
@@ -71,7 +89,7 @@ def _since(**keys: str) -> tuple[Detail, ...]:
 
 DETAILS: tuple[Detail, ...] = (
     Detail(name="cable_state", key="cus", kind=Kind.CHOICE, choices=(
-        ("unknown", 0), ("unlocked", 1), ("unlock_failed", 2), ("locked", 3), ("lock_failed", 4),
+        ("unlocked", 1), ("unlock_failed", 2), ("locked", 3), ("lock_failed", 4),
         ("power_out", 5))),
     Detail(name="lock_problem", key="ffb", kind=Kind.CHOICE, choices=(
         ("none", 0), ("locking", 1), ("unlocking", 2))),
@@ -79,19 +97,20 @@ DETAILS: tuple[Detail, ...] = (
         ("normal", 0), ("automatic", 1), ("always", 2), ("forced_open", 3))),
     Detail(name="wifi", key="wst", kind=Kind.CHOICE, choices=(
         ("idle", 0), ("not_found", 1), ("searched", 2), ("connected", 3), ("failed", 4),
-        ("lost", 5), ("disconnected", 6), ("connecting", 8), ("disconnecting", 9),
-        ("no_module", 10))),
+        ("lost", 5), ("disconnected", 6), ("connecting", 7), ("disconnecting", 8),
+        ("no_module", 9), ("waiting_for_address", 10))),
     Detail(name="solar_phase_wish", key="pwm", kind=Kind.CHOICE, choices=(
         ("three", 0), ("wish_one", 1), ("wish_three", 2))),
     Detail(name="ocpp_status", key="ocppcs", kind=Kind.CHOICE, choices=(
         ("available", 0), ("preparing", 1), ("charging", 2), ("suspended_by_charger", 3),
-        ("suspended_by_car", 4), ("finishing", 5), ("reserved", 6), ("unavailable", 7),
+        ("suspended_by_car", 4), ("finishing", 5), ("reserved", 6), ("out_of_service", 7),
         ("faulted", 8))),
     *_numbers("A", temperature_current_limit="amt", load_balancing_current="loa"),
     *_numbers("W", highest_power="mmp", average_power="tpa", grid_power="pgrid", solar_power="ppv",
               battery_power="pakku", average_grid_power="pvopt_averagePGrid",
               average_solar_power="pvopt_averagePPv", average_battery_power="pvopt_averagePAkku"),
-    *_numbers(None, phases_in_use="pnp", activated_by="trx", last_card="lrc", wifi_errors="wsc"),
+    *_numbers(None, phases_in_use="pnp", activated_by="trx", digital_input_states="din", wifi_errors="wsc"),
+    Detail(name="last_card", key="lrc", offset=1),
     Detail(name="session_solar_energy", key="whs", unit="kWh", scale=1000),
     Detail(name="session_battery_energy", key="whb", unit="kWh", scale=1000),
     Detail(name="session_grid_energy", key="whg", unit="kWh", scale=1000),
@@ -102,16 +121,15 @@ DETAILS: tuple[Detail, ...] = (
     *(Detail(name=f"power_factor_{phase}", key="nrg", path=(12 + index,), unit="%")
       for index, phase in enumerate(("l1", "l2", "l3", "n"))),
     *(Detail(name=f"card_{number + 1}_energy", key="cards", path=(number, "energy"), unit="kWh",
-             scale=1000) for number in range(10)),
-    *_yes_no(adapter="adi", one_phase="fsp", digital_input_active="di1", test_charging="tls",
-             test_charging_done="tlf", mqtt_started="mcs", mqtt_connected="mcc", ocpp_started="ocpps",
+             scale=1000, either=f"c{number}e") for number in range(10)),
+    *_yes_no(adapter="adi", one_phase="fsp", test_charging_done="tlf", mqtt_started="mcs", mqtt_connected="mcc", ocpp_started="ocpps",
              ocpp_connected="ocppc",
              ocpp_accepted="ocppa", grid_protected="pgr", input_protected="pdi",
              under_frequency_control="ufe", under_voltage_control="uve", slow_start="rsre"),
     *(Detail(name=f"phase_l{phase}_{side}_contactor", key="pha", kind=Kind.YES_NO, path=(place,))
       for side, first in (("after", 0), ("before", 3))
       for phase, place in enumerate(range(first, first + 3), 1)),
-    *_since(charging_started="lcctc", charging_stopped="lccfc", car_arrived="lccfi",
+    *_since(charging_started="lcctc", charging_stopped="lccfc", test_charging_started="tls", car_arrived="lccfi",
             reason_changed="lmsc", button_pressed="lbp", phase_switched="lfspt", card_read="lrr",
             wifi_failed="lwf", cloud_failed="clea"),
     Detail(name="failsafe", key="fse", kind=Kind.YES_NO),

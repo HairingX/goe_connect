@@ -10,15 +10,17 @@ from time import monotonic
 from ._client import CannotConnectError, GoeClient, NotTakenError, ResponseError
 from ._details import DETAILS
 from ._firmware import KEY as FIRMWARE_KEY
-from ._firmware import offered
+from ._firmware import number, offered
 from ._plan import ChargingPlan
-from ._settings import ACTIONS, ALL, Action, Setting
+from ._settings import ACTIONS, ALL, Action, NotPossibleError, Setting
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
 
 MORE_KEYS = tuple(sorted(
     {FIRMWARE_KEY, *(one.key for one in (*ALL, *DETAILS)),
-     *(str(one.known_by[0]) if one.known_by else one.key for one in ACTIONS)} - set(KEYS)))
+     *(one.either.key for one in ALL if one.either),
+     *(one.either for one in DETAILS if one.either),
+     *(str(place[0]) for one in ACTIONS for place in one.known_by or ((one.key,),))} - set(KEYS)))
 """What the settings, the actions and the details are read from, and the state is not."""
 
 MORE_EVERY = 30.0
@@ -30,11 +32,14 @@ TAKES = 5.0
 LOOK_AGAIN = 0.5
 """Seconds between looking whether it has."""
 
+RESTARTS = 120.0
+"""Seconds a charger gets to start again."""
+
 INSTALLS = 900.0
 """Seconds a charger gets to download and install a firmware, and to start again."""
 
-LOOK_AFTER_INSTALL = 10.0
-"""Seconds between looking whether it has."""
+LOOK_AFTER_START = 5.0
+"""Seconds between looking whether it has started again."""
 
 
 @dataclass(frozen=True, kw_only=True, match_args=False)
@@ -66,6 +71,10 @@ class Charger:
         self._tracker = StatusTracker()
         self._more: Mapping[str, object] = {}
         self._more_at: float | None = None
+        self._ran = 0.0
+        """ms the charger had run at the last reading."""
+        self._changes = 0
+        """How many times it was told to change, so that what was read meanwhile is not kept."""
         self._setting = asyncio.Lock()
 
     @property
@@ -86,10 +95,14 @@ class Charger:
             raise ResponseError("the answer has no serial number")
         if "car" not in raw:
             raise ResponseError("it is another device of go-e's, not a charger")
-        now = self._clock()
-        if self._more_at is None or now - self._more_at >= MORE_EVERY:
+        now, changes = self._clock(), self._changes
+        ran = raw.get("rbt")
+        # After a restart the moments that were read before are on another clock.
+        restarted = isinstance(ran, (int, float)) and ran < self._ran
+        self._ran = ran if isinstance(ran, (int, float)) else 0.0
+        if restarted or self._more_at is None or now - self._more_at >= MORE_EVERY:
             self._more = await self._client.read(MORE_KEYS)
-            self._more_at = now
+            self._more_at = now if changes == self._changes else None
         status = self._tracker.status(state)
         return Reading(state=state, status=status, car_connected=self._tracker.car_connected,
                        values={**self._more, **raw})
@@ -100,7 +113,7 @@ class Charger:
         The next `update` reads every setting again.
 
         Raises:
-            ValueError: this charger cannot be set to `value`. Nothing was sent.
+            NotPossibleError: this charger cannot be set to `value`. Nothing was sent.
             RefusedError: the charger said no.
             NotTakenError: it said yes, and some seconds later still has another value.
             CannotConnectError, ResponseError: as for `update`. Whether it was set is not known.
@@ -110,25 +123,54 @@ class Charger:
             raw: Mapping[str, object] = {}
             if setting.needs:
                 raw = await self._client.read(setting.needs)
-            wanted = setting.write(value, raw)
-            self._more_at = None
-            await self._client.write({setting.key: wanted})
+            there, wanted = setting.on(raw), setting.write(value, raw)
+            await self._write(there.key, wanted)
             until = self._clock() + TAKES
-            while not setting.same(value, now := setting.read(
-                    await self._client.read((setting.key,)))):
+            while not setting.same(value, there.read(await self._client.read((there.key,)))):
                 if self._clock() >= until:
-                    raise NotTakenError(setting.name if setting.private else
-                                        f"{setting.name}: set to {value}, and it is {now}")
+                    raise NotTakenError(setting.name)
                 await asyncio.sleep(LOOK_AGAIN)
+            self._changes += 1
+            self._more_at = None
+
+    async def _write(self, key: str, value: object) -> None:
+        self._changes += 1
+        self._more_at = None
+        await self._client.write({key: value})
 
     async def run(self, action: Action) -> None:
-        """Tell the charger to do something. That it said yes is all that is known afterwards.
+        """Tell the charger to do something.
+
+        That it said yes is all that is known afterwards, but for a restart, which is waited for.
 
         Raises:
             RefusedError: the charger said no.
+            NotTakenError: it did not start again within two minutes.
         """
-        self._more_at = None
-        await self._client.write({action.key: action.sent()})
+        raw = await self._client.read((action.key, "rbt"))
+        there = action.on(raw)
+        if not action.restarts:
+            await self._write(there.key, there.sent())
+            return
+        # It may start again before it has answered.
+        with suppress(CannotConnectError):
+            await self._write(there.key, there.sent())
+        ran = raw.get("rbt")
+        await self._started(RESTARTS, "rbt", lambda now: isinstance(now, int) and isinstance(ran, int)
+                            and now < ran, action.name)
+
+    async def _started(
+        self, seconds: float, key: str, done: Callable[[object], bool], what: str
+    ) -> None:
+        """Wait until a charger that starts again gives a `key` that is `done`."""
+        until = self._clock() + seconds
+        while self._clock() < until:
+            await asyncio.sleep(LOOK_AFTER_START)
+            # It is off the network meanwhile.
+            with suppress(CannotConnectError, ResponseError):
+                if done((await self._client.read((key,))).get(key)):
+                    return
+        raise NotTakenError(what)
 
     async def install(self, version: str) -> None:
         """Install a firmware the charger offers, and wait until it runs it.
@@ -137,23 +179,15 @@ class Charger:
             version: its number, such as `59.4`.
 
         Raises:
-            ValueError: the charger does not offer it. Nothing was sent.
+            NotPossibleError: the charger does not offer it. Nothing was sent.
             RefusedError: the charger said no.
             NotTakenError: a quarter of an hour later it does not run it.
         """
         name = offered(await self._client.read((FIRMWARE_KEY,))).get(version)
         if name is None:
-            raise ValueError(f"firmware {version} is not offered")
-        await self._client.write({"oct": name})
-        self._more_at = None
-        until = self._clock() + INSTALLS
-        while self._clock() < until:
-            await asyncio.sleep(LOOK_AFTER_INSTALL)
-            # It is off the network while it starts again.
-            with suppress(CannotConnectError, ResponseError):
-                if (await self._client.read(("fwv",))).get("fwv") == version:
-                    return
-        raise NotTakenError(f"firmware {version} is not running")
+            raise NotPossibleError("firmware", "not_there")
+        await self._write("oct", name)
+        await self._started(INSTALLS, "fwv", lambda now: number(str(now)) == version, "firmware")
 
     async def send_power(
         self, *, grid: float, solar: float | None = None, battery: float | None = None

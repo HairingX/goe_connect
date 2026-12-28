@@ -17,6 +17,7 @@ from goe_connect import (
     ChoiceSetting,
     Detail,
     Kind,
+    NotPossibleError,
     NumberSetting,
     Setting,
     SwitchSetting,
@@ -25,7 +26,7 @@ from goe_connect import (
     newest,
     offered,
 )
-from goe_connect._keys import NAMED
+from goe_connect._keys import NAMED, PRIVATE
 from goe_connect._settings import ALL
 from goe_connect.testing import example_values
 
@@ -63,7 +64,9 @@ def test_what_the_electrician_sets_can_only_be_read() -> None:
 
 def test_what_is_private_is_not_among_what_is_shown() -> None:
     assert all(one.private for one in PRIVATE_TEXTS)
-    assert not any(one.private for one in ALL)
+    # The charger's and the cards' names, and what a tariff says, are the owner's own to show.
+    assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt"}
+    assert {one.key for one in DETAILS if one.key in PRIVATE} == {"cards"}
 
 
 @pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
@@ -135,7 +138,7 @@ def test_a_limit_that_is_off_is_read_as_its_off_number() -> None:
 
 def test_a_number_the_charger_keeps_with_fewer_digits_is_the_same() -> None:
     price = NUMBER["price_limit"]
-    assert price.same(45.12, 45.119999)
+    assert price.same(45.12, 45.119998931)
     assert not price.same(45.12, 45.13)
     assert not price.same(45.12, None)
 
@@ -157,7 +160,7 @@ def test_a_choice_is_read_and_sent() -> None:
     assert [mode.read({"lmo": number}) for number in (3, 4, 5, 6, None, "3")] == [
         "default", "price", "ready_by", None, None, None]
     assert mode.write("price", {}) == 4
-    with pytest.raises(ValueError, match="mode: 'party' is not one of default, price, ready_by"):
+    with pytest.raises(ValueError, match="mode: no choice"):
         mode.write("party", {})
 
 
@@ -206,7 +209,7 @@ def test_a_part_the_charger_does_not_have(raw: dict[str, object]) -> None:
     setting = NUMBER["button_current_2"]
     assert not setting.exists(raw)
     assert setting.read(raw) is None
-    with pytest.raises(ValueError, match="does not have it"):
+    with pytest.raises(ValueError, match="not there"):
         setting.write(10, raw)
 
 
@@ -275,6 +278,7 @@ def test_an_action_is_there_when_the_charger_shows_it() -> None:
     assert actions["restart"].exists({"rbt": 5})
     card = {"name": "Card"}
     assert actions["card_2_learn"].exists({"cards": [card, card]})
+    assert actions["card_2_learn"].exists({"c1n": "Card"})
     assert not actions["card_2_learn"].exists({"cards": [card]})
 
 
@@ -297,8 +301,8 @@ def test_an_empty_topic_is_the_chargers_own() -> None:
 
 
 def test_the_firmware_offered() -> None:
-    raw: dict[str, object] = {"ocu": ["60.6 BETA", "59.4", "9.9", "V 057.1 OUTDATED", "V", 5]}
-    assert offered(raw) == {"60.6": "60.6 BETA", "59.4": "59.4", "9.9": "9.9",
+    raw: dict[str, object] = {"ocu": ["60.6 BETA", "V 059.4", "9.9", "V 057.1 OUTDATED", "V", 5]}
+    assert offered(raw) == {"60.6": "60.6 BETA", "59.4": "V 059.4", "9.9": "9.9",
                             "57.1": "V 057.1 OUTDATED"}
     assert newest(raw) == "59.4"
 
@@ -315,7 +319,7 @@ def test_a_schedule_is_sent_without_seconds_which_the_charger_has_no_room_for() 
 
 
 def test_a_schedule_is_never_rounded_to_whole_minutes_in_silence() -> None:
-    with pytest.raises(ValueError, match="whole minutes only"):
+    with pytest.raises(ValueError, match="whole minutes"):
         TIME["schedule_weekdays_1_begin"].write(time(22, 15, 30), example_values())
 
 
@@ -324,3 +328,71 @@ def test_what_is_shared_with_go_es_cloud_is_dated(monkeypatch: pytest.MonkeyPatc
     raw: dict[str, object] = {"lot": {"amp": 16, "dyn": 32, "sta": 16, "ts": 0}}
     assert NUMBER["load_balancing_static_limit"].write(25, raw) == {
         "amp": 16, "dyn": 32, "sta": 25, "ts": 1_798_484_400}
+
+
+@pytest.mark.parametrize("value", [10.5, 10.6, 9.999])
+def test_a_part_of_an_ampere_is_refused_and_never_rounded(value: float) -> None:
+    with pytest.raises(NotPossibleError) as raised:
+        NUMBER["charging_current"].write(value, {})
+    assert raised.value.reason == "not_whole"
+
+
+def test_a_watt_and_a_watt_hour_that_are_ignored_are_noticed() -> None:
+    assert not NUMBER["solar_start_power"].same(1404, 1400)
+    assert not NUMBER["energy_to_charge"].same(8.05, 8.084)
+
+
+@pytest.mark.parametrize("name", ["temporary_current", "load_balancing_fallback",
+                                  "ocpp_fallback_current"])
+def test_a_current_no_car_can_charge_with_is_refused(name: str) -> None:
+    for value in (0, 6, 16):
+        NUMBER[name].write(value, {})
+    with pytest.raises(NotPossibleError) as raised:
+        NUMBER[name].write(5, {})
+    assert raised.value.limits == {"low": 6, "high": 32}
+
+
+def test_an_adapter_is_never_allowed_more_than_its_plug_is_made_for() -> None:
+    for name in ("adapter_limit_1_phase", "adapter_limit_3_phase"):
+        with pytest.raises(NotPossibleError):
+            NUMBER[name].write(17, {"var": 22, "ama": 32})
+
+
+def test_the_order_of_the_phases_is_set_as_one() -> None:
+    order = CHOICE["phase_order"]
+    assert order.read({"map": [2, 3, 1]}) == "2_3_1"
+    assert [order.read({"map": other}) for other in (None, [1, 1, 1], "123")] == [None] * 3
+    assert order.write("3_1_2", {}) == [3, 1, 2]
+    with pytest.raises(NotPossibleError):
+        order.write("1_1_1", {})
+
+
+def test_a_card_on_a_charger_that_has_each_apart() -> None:
+    """As go-e's list for firmware 60 has them."""
+    raw: dict[str, object] = {"c1n": "Guest", "c1e": 1500}
+    name = TEXT["card_2_name"]
+    assert name.exists(raw) and name.read(raw) == "Guest"
+    assert (name.on(raw).key, name.write("Ann", raw)) == ("c1n", "Ann")
+    assert DETAIL["card_2_energy"].read(raw) == 1.5
+    reset = next(one for one in ACTIONS if one.name == "card_2_reset_energy").on(raw)
+    assert (reset.key, reset.sent()) == ("c1e", 0)
+    assert not TEXT["card_3_name"].exists(raw)
+
+
+def test_a_server_can_be_taken_away_again() -> None:
+    for setting in PRIVATE_TEXTS:
+        assert setting.write("", {}) in ("", None)
+
+
+def test_no_choice_has_a_name_home_assistant_uses_for_itself() -> None:
+    names = {name for one in CHOICES for name in one.choices} | {
+        name for one in DETAILS for name, _ in one.choices}
+    assert names.isdisjoint({"unknown", "unavailable"})
+
+
+def test_a_moment_before_the_last_restart_is_not_given() -> None:
+    assert DETAIL["button_pressed"].read({"lbp": 6_000_000_000, "rbt": 5000}) is None
+
+
+def test_the_cards_are_counted_from_1() -> None:
+    assert (DETAIL["last_card"].read({"lrc": 0}), DETAIL["activated_by"].read({"trx": 1})) == (1, 1)

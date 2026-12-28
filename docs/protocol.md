@@ -52,11 +52,16 @@ go-eCharger-API-v2.
   about every 5 seconds, and can be read for 10 (stated in go-e's older list).
 - `awpl` takes a price list, but only about two hours of it fit in an address, so it is not
   supported.
+- Each `la1` and `la3`, the limits with an adapter, is set to 16 A at most: that is what the plug of
+  an adapter is made for, and `adi` says the same (stated).
 - `cards` is a list. With empty objects before it, one card is changed alone (stated). `lrn` 0 to 9
   learns the card that was read last into that place, and `del` clears a place (stated).
+  go-e's older list says that `cards` was removed with firmware 60.0 for `c0n`, `c0e` and `c0i`, and
+  its list for 60.4 has both. Whichever a charger gives is used.
 - `ocu` lists the firmware the charger offers, with `BETA` or `OUTDATED` after those that are so
   (measured). `oct` installs one, by the name it has in `ocu` (stated that it triggers it; the name
   reported by two projects). Not tried here.
+- A charger is taken to have started again when `rbt` is lower than before (assumed).
 - `utc` can be set (stated). The form is taken to be the one it is read in (assumed).
 - `mcu`, the MQTT server, holds the user and the password, and is read back with both (reported,
   #296). An `@` in the password has to be written `%40` (stated, #258).
@@ -78,7 +83,7 @@ go-eCharger-API-v2.
 | `wifis`, `delw`, and the hotspot's name and password | One mistake, and the charger is off the network. They hold passwords. |
 | `awpl`, `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc` | A price list and certificates do not fit in a request. |
 | `pco`, `smd`, `gsa`, `rsa`, `ocppti`, `ocppfai` | The charger, its controller or the factory writes them for itself. |
-| `fsp`, `di1` | They only show a state. |
+| `fsp` | It only shows a state. |
 
 ## What the charger is doing
 
@@ -119,6 +124,15 @@ go-e calls it `nextTripPlanData` and explains none of it.
   first and dearest (measured).
 - The charger works its decision out again every second and does not promise the plan (stated, #260).
 - It is given in other modes and without a car too, but only counts in the ready-by mode.
+
+## Where go-e's lists disagree
+
+The lists for 59.4 and 60.4 are followed, not the older one:
+
+- `wst` has connecting 7, disconnecting 8, no module 9 and waiting for an address 10. In the older
+  list there is no 7, and they are 8, 9 and 10.
+- `tls` is the moment the test charging started. In the older list it is true or false.
+- `lrc` is a card's index, which counts from 0, while `trx` is the index and 1.
 
 ## Energy
 

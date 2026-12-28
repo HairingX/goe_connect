@@ -65,7 +65,7 @@ async def slower(charger: Charger) -> None:
 - What can be set is in `NUMBERS`, `SWITCHES`, `CHOICES`, `TIMES` and `TEXTS`, each with its limits
   and unit. `exists()` tells whether a charger has it.
 - `Charger.set()` returns when the charger has the new value. A value the charger cannot have is a
-  `ValueError` and is not sent; `RefusedError` has the charger's own words, and `NotTakenError` is a
+  `NotPossibleError` and is not sent; `RefusedError` has the charger's own words, and `NotTakenError` is a
   charger that said yes and changed nothing.
 - `PRIVATE_TEXTS` are set the same way. They can hold a password or join a group of chargers, so
   they are apart from what can be shown.
