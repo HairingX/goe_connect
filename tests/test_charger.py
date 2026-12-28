@@ -240,7 +240,7 @@ async def test_the_simulated_charger_refuses_a_long_address(
         assert answer.status == 414
 
 
-@pytest.mark.parametrize("text", ["my charger", "#00FF00", 'a "b" & c=d + 100 %', "Blåbærgrød"])
+@pytest.mark.parametrize("text", ["my charger", "#00FF00", "mqtt://me:a%40b@192.0.2.1:1883/x", 'a "b" & c=d + 100 %', "Blåbærgrød"])
 async def test_a_text_arrives_as_it_was_written(
         client: GoeClient, charger: SimulatedCharger, text: str) -> None:
     await client.write({"fna": text, "amp": 10})

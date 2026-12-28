@@ -27,7 +27,7 @@ An async client for go-e EV chargers, over their local HTTP API. The Home Assist
 - `example.json` is a real charger's answer with the private values replaced.
 - The live tests (`tests/test_live_*.py`) only read: they never call `/api/set`.
 - Every branch of the package is covered too, not only every line (`branch = true`).
-- aiohttp, with the yarl it is built on, is the only runtime dependency, and nothing is imported from Home Assistant.
+- aiohttp is the only runtime dependency, and nothing is imported from Home Assistant.
 - The integration `HairingX/ha_goe_connect` is developed together with this library on a branch of
   the same name in each repository: its CI then tests with this library's branch.
 

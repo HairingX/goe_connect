@@ -8,7 +8,6 @@ from typing import cast
 from urllib.parse import quote
 
 import aiohttp
-from yarl import URL
 
 from ._settings import NotPossibleError
 
@@ -130,11 +129,10 @@ class GoeClient:
         return found
 
     async def _get(self, what: str, query: str) -> tuple[int, dict[str, object]]:
-        address = f"http://{self._host}/api/{what}"
+        address = f"http://{self._host}/api/{what}" + (f"?{query}" if query else "")
         try:
-            url = URL(f"{address}?{query}" if query else address, encoded=True)
             async with self._session.get(
-                url, timeout=aiohttp.ClientTimeout(total=self._timeout),
+                address, timeout=aiohttp.ClientTimeout(total=self._timeout),
             ) as response:
                 status, text = response.status, await response.text()
         except TimeoutError as err:
