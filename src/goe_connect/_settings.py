@@ -9,13 +9,18 @@ import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import time
+from datetime import UTC, datetime, time
 from math import isfinite
 from time import time as seconds_since_1970
 from typing import cast, override
 
 type Raw = Mapping[str, object]
 type Path = tuple[str | int, ...]
+
+
+def only(place: int, change: dict[str, object]) -> list[dict[str, object]]:
+    """A list that changes the entry at `place`, counted from 0, and leaves those before it."""
+    return [*({} for _ in range(place)), change]
 
 
 def _without_seconds(value: object) -> object:
@@ -47,6 +52,10 @@ class Setting[T]:
     dated: bool = False
     """Whether the whole value has a `ts` of when it was set, which go-e's cloud goes by to tell the
     newest from an older one."""
+    sparse: bool = False
+    """Whether the whole value is a list that is sent with nothing but the change in it."""
+    private: bool = False
+    """Whether it can hold a password or give access, so that it must not be shown or kept."""
 
     def _of(self, inner: object) -> T | None:
         raise NotImplementedError
@@ -103,6 +112,9 @@ class Setting[T]:
             return wanted
         if not self.exists(raw):
             raise ValueError(f"{self.name}: the charger does not have it")
+        if self.sparse:
+            place, inside = cast(tuple[int, str], self.path)
+            return only(place, {inside: wanted})
         whole = deepcopy(raw[self.key])
         inner = whole
         for step in self.path[:-1]:
@@ -243,8 +255,15 @@ class TimeSetting(Setting[time]):
 class TextSetting(Setting[str]):
     """A text of a certain form."""
 
-    pattern: str
-    longest: int
+    pattern: str = r"[^\x00-\x1f]*"
+    longest: int = 64
+    resets: bool = False
+    """Whether an empty text means the charger's own, which it calls null."""
+
+    @override
+    def same(self, one: str, other: str | None) -> bool:
+        # What the charger's own is, only the charger knows.
+        return one == other or (self.resets and not one)
 
     @override
     def _of(self, inner: object) -> str | None:
@@ -252,6 +271,8 @@ class TextSetting(Setting[str]):
 
     @override
     def _to(self, value: str) -> object:
+        if self.resets and not value:
+            return None
         if len(value) > self.longest or not re.fullmatch(self.pattern, value):
             raise ValueError(f"{self.name}: the text does not have the form it must have")
         return value
@@ -264,12 +285,27 @@ class Action:
     name: str
     key: str
     value: object
-    answers: bool = True
-    """Whether a charger that has it also gives its value."""
+    known_by: Path = ()
+    """Where a charger that has it shows so, when that is not the value itself."""
 
     def exists(self, raw: Raw) -> bool:
-        """Whether this charger has it, as far as it tells."""
-        return not self.answers or self.key in raw
+        """Whether this charger has it."""
+        place = self.known_by or (self.key,)
+        return Setting[object](name=self.name, key=str(place[0]), path=place[1:]).exists(raw)
+
+    def sent(self) -> object:
+        """What the charger is sent."""
+        return self.value
+
+
+@dataclass(frozen=True, kw_only=True, match_args=False)
+class ClockAction(Action):
+    """Set the charger's clock."""
+
+    @override
+    def sent(self) -> object:
+        now = datetime.fromtimestamp(seconds_since_1970(), UTC)
+        return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03}"
 
 
 HIGHEST_CURRENT = {11: 16, 22: 32}
@@ -349,6 +385,8 @@ NUMBERS: tuple[NumberSetting, ...] = (
     NumberSetting(name="load_balancing_priority", key="lop", low=0, high=99),
     NumberSetting(name="price_area", key="awc", low=0, high=65_535),
     NumberSetting(name="modbus_port", key="msp", low=1, high=65_535),
+    *(NumberSetting(name=f"phase_mapping_{index + 1}", key="map", path=(index,), low=1, high=3)
+      for index in range(3)),
     *_currents(), *_lengths(), *_powers(),
 )
 
@@ -362,6 +400,9 @@ SWITCHES: tuple[SwitchSetting, ...] = (
         "load_balancing_protected": "lopr", "cloud": "cwe", "hotspot_off_with_cloud": "wda",
         "internet_time": "tse", "energy_set_in_kwh": "esk", "digital_input": "die",
         "digital_input_inverted": "dii", "tamper_protection": "ten", "send_card_numbers": "rde",
+        "mqtt_skip_verification": "mqss", "mqtt_skip_name_check": "mqcn",
+        "mqtt_known_authorities": "mqg", "ocpp_skip_verification": "ocppss",
+        "ocpp_skip_name_check": "ocppcn", "ocpp_known_authorities": "ocppg",
         "mqtt": "mce", "mqtt_read_only": "mcr", "mqtt_discovery": "mhe", "modbus": "men",
         "modbus_swap_bytes": "msb", "modbus_swap_registers": "msr", "ocpp": "ocppe",
         "ocpp_rotate_phases": "ocppr", "ocpp_local_list": "ocppla",
@@ -410,14 +451,42 @@ TIMES: tuple[TimeSetting, ...] = (
 
 COLOUR = r"#[0-9A-Fa-f]{6}"
 
+CARDS = 10
+
 TEXTS: tuple[TextSetting, ...] = (
-    TextSetting(name="name", key="fna", pattern=r"[^\x00-\x1f]+", longest=64),
-    TextSetting(name="car_type", key="ct", pattern=r"[^\x00-\x1f]*", longest=64),
-    TextSetting(name="colour_idle", key="cid", pattern=COLOUR, longest=7),
-    TextSetting(name="colour_waiting", key="cwc", pattern=COLOUR, longest=7),
-    TextSetting(name="colour_charging", key="cch", pattern=COLOUR, longest=7),
-    TextSetting(name="colour_finished", key="cfi", pattern=COLOUR, longest=7),
+    TextSetting(name="name", key="fna", pattern=r"[^\x00-\x1f]+"),
+    TextSetting(name="car_type", key="ct"),
+    TextSetting(name="time_zone_name", key="tzt"),
+    TextSetting(name="ocpp_tariff_text", key="ocpptt", longest=200),
+    *(TextSetting(name=name, key=key, pattern=COLOUR, longest=7) for name, key in {
+        "colour_idle": "cid", "colour_waiting": "cwc", "colour_charging": "cch",
+        "colour_finished": "cfi"}.items()),
+    *(TextSetting(name=f"card_{number + 1}_name", key="cards", path=(number, "name"), sparse=True)
+      for number in range(CARDS)),
 )
+
+ADDRESS = r"[a-z]+://[^\s\x00-\x1f]+"
+
+PRIVATE_TEXTS: tuple[TextSetting, ...] = (
+    TextSetting(name="mqtt_server", key="mcu", pattern=ADDRESS, longest=200, private=True),
+    TextSetting(name="mqtt_topic", key="mtp", resets=True, longest=100, private=True),
+    TextSetting(name="mqtt_discovery_topic", key="mht", resets=True, longest=100, private=True),
+    TextSetting(name="ocpp_server", key="ocppu", pattern=ADDRESS, longest=200, private=True),
+    TextSetting(name="ocpp_card", key="ocppd", private=True),
+    TextSetting(name="load_balancing_group", key="log", private=True),
+)
+"""Texts that can hold a password, a card or the serial number, or join a group of chargers."""
+
+
+def _card_actions(number: int) -> tuple[Action, ...]:
+    card = ("cards", number)
+    return (
+        Action(name=f"card_{number + 1}_learn", key="lrn", value=number, known_by=card),
+        Action(name=f"card_{number + 1}_delete", key="del", value=number, known_by=card),
+        Action(name=f"card_{number + 1}_reset_energy", key="cards", value=only(number, {"energy": 0}),
+               known_by=card),
+    )
+
 
 ACTIONS: tuple[Action, ...] = (
     Action(name="activate", key="trx", value=0),
@@ -426,7 +495,9 @@ ACTIONS: tuple[Action, ...] = (
         "end_delay_scheduler_stop": "rdese", "end_delay_price_start": "rdbfe",
         "end_delay_price_stop": "rdefe", "end_delay_after_outage": "rdree",
         "end_delay_after_plugging": "rdple"}.items()),
-    Action(name="restart", key="rst", value=True, answers=False),
+    ClockAction(name="set_clock", key="utc", value=None),
+    *(action for number in range(CARDS) for action in _card_actions(number)),
+    Action(name="restart", key="rst", value=True, known_by=("rbt",)),
 )
 
 ALL: Sequence[Setting[float] | Setting[bool] | Setting[str] | Setting[time]] = (

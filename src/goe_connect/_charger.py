@@ -3,18 +3,22 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 
-from ._client import GoeClient, NotTakenError, ResponseError
+from ._client import CannotConnectError, GoeClient, NotTakenError, ResponseError
 from ._details import DETAILS
+from ._firmware import KEY as FIRMWARE_KEY
+from ._firmware import offered
 from ._plan import ChargingPlan
 from ._settings import ACTIONS, ALL, Action, Setting
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
 
 MORE_KEYS = tuple(sorted(
-    {one.key for one in (*ALL, *DETAILS, *(each for each in ACTIONS if each.answers))} - set(KEYS)))
+    {FIRMWARE_KEY, *(one.key for one in (*ALL, *DETAILS)),
+     *(str(one.known_by[0]) if one.known_by else one.key for one in ACTIONS)} - set(KEYS)))
 """What the settings, the actions and the details are read from, and the state is not."""
 
 MORE_EVERY = 30.0
@@ -24,6 +28,12 @@ TAKES = 5.0
 """Seconds a charger gets to show that it has taken a setting."""
 
 LOOK_AGAIN = 0.5
+"""Seconds between looking whether it has."""
+
+INSTALLS = 900.0
+"""Seconds a charger gets to download and install a firmware, and to start again."""
+
+LOOK_AFTER_INSTALL = 10.0
 """Seconds between looking whether it has."""
 
 
@@ -107,7 +117,8 @@ class Charger:
             while not setting.same(value, now := setting.read(
                     await self._client.read((setting.key,)))):
                 if self._clock() >= until:
-                    raise NotTakenError(f"{setting.name}: set to {value}, and it is {now}")
+                    raise NotTakenError(setting.name if setting.private else
+                                        f"{setting.name}: set to {value}, and it is {now}")
                 await asyncio.sleep(LOOK_AGAIN)
 
     async def run(self, action: Action) -> None:
@@ -117,7 +128,32 @@ class Charger:
             RefusedError: the charger said no.
         """
         self._more_at = None
-        await self._client.write({action.key: action.value})
+        await self._client.write({action.key: action.sent()})
+
+    async def install(self, version: str) -> None:
+        """Install a firmware the charger offers, and wait until it runs it.
+
+        Args:
+            version: its number, such as `59.4`.
+
+        Raises:
+            ValueError: the charger does not offer it. Nothing was sent.
+            RefusedError: the charger said no.
+            NotTakenError: a quarter of an hour later it does not run it.
+        """
+        name = offered(await self._client.read((FIRMWARE_KEY,))).get(version)
+        if name is None:
+            raise ValueError(f"firmware {version} is not offered")
+        await self._client.write({"oct": name})
+        self._more_at = None
+        until = self._clock() + INSTALLS
+        while self._clock() < until:
+            await asyncio.sleep(LOOK_AFTER_INSTALL)
+            # It is off the network while it starts again.
+            with suppress(CannotConnectError, ResponseError):
+                if (await self._client.read(("fwv",))).get("fwv") == version:
+                    return
+        raise NotTakenError(f"firmware {version} is not running")
 
     async def send_power(
         self, *, grid: float, solar: float | None = None, battery: float | None = None

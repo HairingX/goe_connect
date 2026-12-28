@@ -11,8 +11,9 @@ An async client for go-e EV chargers, over their local HTTP API. The Home Assist
 - The charger is set through `Charger` only: it checks the value against the charger's own limits,
   sends it, and reads it back until the charger has it. A setting is one line in a table of
   `_settings.py`; nothing else knows what a value looks like.
-- What the electrician sets by the rules of the grid can be read and not set, and so can what would
-  lose the connection to the charger, a password or a card.
+- Everything go-e lets an owner set can be set. Left out is only what the electrician sets by the
+  rules of the grid, what would lose the connection to the charger, and what does not fit in a
+  request; `docs/protocol.md` says which and why.
 - A reading's state, status and plan are one answer from the charger. Nothing from an earlier answer
   is ever mixed into them: an old meter reading shown as new makes Home Assistant count the whole
   meter again. The settings and details can be half a minute older, never more.

@@ -1,8 +1,8 @@
 """go-e EV chargers, over their local HTTP API.
 
 `Charger` reads a charger, says what it is doing and when it means to charge, and sets it. What can
-be set is in `NUMBERS`, `SWITCHES`, `CHOICES`, `TIMES` and `TEXTS`, what it can be told to do in
-`ACTIONS`, and what else it tells in `DETAILS`.
+be set is in `NUMBERS`, `SWITCHES`, `CHOICES`, `TIMES`, `TEXTS` and `PRIVATE_TEXTS`, what it can be
+told to do in `ACTIONS`, and what else it tells in `DETAILS`.
 """
 from importlib.metadata import version as _installed_version
 
@@ -16,6 +16,7 @@ from ._client import (
     ResponseError,
 )
 from ._details import DETAILS, Detail, Kind
+from ._firmware import newest, offered
 from ._keys import redact, scrub, secrets, unnamed
 from ._mapping import ValueChange, ValueMatch, changes, flatten, matches, restless
 from ._plan import Block, ChargingPlan
@@ -23,6 +24,7 @@ from ._settings import (
     ACTIONS,
     CHOICES,
     NUMBERS,
+    PRIVATE_TEXTS,
     SWITCHES,
     TEXTS,
     TIMES,
@@ -43,6 +45,7 @@ __all__ = [
     "CHOICES",
     "DETAILS",
     "NUMBERS",
+    "PRIVATE_TEXTS",
     "SWITCHES",
     "TEXTS",
     "TIMES",
@@ -78,6 +81,8 @@ __all__ = [
     "changes",
     "flatten",
     "matches",
+    "newest",
+    "offered",
     "parse_state",
     "redact",
     "restless",

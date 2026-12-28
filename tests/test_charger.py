@@ -1,5 +1,6 @@
 """Setting a charger, and reading what is set, on the simulated charger."""
 import asyncio
+import json
 from datetime import time
 
 import pytest
@@ -8,7 +9,9 @@ from goe_connect import (
     ACTIONS,
     CHOICES,
     NUMBERS,
+    PRIVATE_TEXTS,
     SWITCHES,
+    TEXTS,
     TIMES,
     Charger,
     GoeClient,
@@ -33,6 +36,8 @@ ZERO_FEED_IN = next(one for one in SWITCHES if one.name == "zero_feed_in")
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module, "LOOK_AGAIN", 0.001)
     monkeypatch.setattr(module, "TAKES", 0.05)
+    monkeypatch.setattr(module, "LOOK_AFTER_INSTALL", 0.001)
+    monkeypatch.setattr(module, "INSTALLS", 0.05)
 
 
 async def test_what_is_set_is_what_the_charger_then_has(
@@ -208,3 +213,62 @@ async def test_a_mode_that_changes_something_else_too_is_shown(
     await one.set(CHOICES[0], "default")
     charger.values["frc"] = 0
     assert CHOICES[1].read((await one.update()).values) == "neutral"
+
+
+async def test_the_name_of_a_card_leaves_the_other_cards(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    before = json.dumps(charger.values["cards"])
+    name = next(one for one in TEXTS if one.name == "card_10_name")
+    await Charger(client).set(name, "Neighbour with an electric car")
+    assert json.dumps(charger.values["cards"]) == before.replace(
+        "Card 10", "Neighbour with an electric car")
+
+
+async def test_a_card_is_learned_deleted_and_counted_from_0_again(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client)
+    for what in ("learn", "delete", "reset_energy"):
+        await one.run(ACTION[f"card_1_{what}"])
+    assert charger.was_set == [("lrn", 0), ("del", 0), ("cards", [{"energy": 0}])]
+
+
+async def test_a_password_is_never_told_in_an_error(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.ignores.add("mcu")
+    server = PRIVATE_TEXTS[0]
+    with pytest.raises(NotTakenError) as raised:
+        await Charger(client).set(server, "mqtt://me:hidden@192.0.2.1:1883")
+    assert str(raised.value) == "mqtt_server"
+    with pytest.raises(ValueError, match="does not have the form") as wrong:
+        await Charger(client).set(server, "me:hidden")
+    assert "hidden" not in str(wrong.value)
+
+
+async def test_a_firmware_is_installed_when_it_runs(
+        client: GoeClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "INSTALLS", 5.0)
+    installing = asyncio.create_task(Charger(client).install("60.6"))
+    while not charger.was_set:
+        await asyncio.sleep(0.001)
+    assert charger.was_set == [("oct", "60.6 BETA")]
+    charger.answer = (503, "")
+    asked = len(charger.asked)
+    while len(charger.asked) < asked + 3:
+        await asyncio.sleep(0.001)
+    assert not installing.done()
+    charger.values["fwv"] = "60.6"
+    charger.answer = None
+    await installing
+
+
+async def test_a_firmware_that_is_not_offered_is_not_asked_for(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    with pytest.raises(ValueError, match="firmware 99.9 is not offered"):
+        await Charger(client).install("99.9")
+    assert charger.was_set == []
+
+
+async def test_a_firmware_that_never_runs_is_an_error(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    with pytest.raises(NotTakenError, match="firmware 60.6 is not running"):
+        await Charger(client).install("60.6")

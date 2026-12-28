@@ -52,12 +52,33 @@ go-eCharger-API-v2.
   about every 5 seconds, and can be read for 10 (stated in go-e's older list).
 - `awpl` takes a price list, but only about two hours of it fit in an address, so it is not
   supported.
+- `cards` is a list. With empty objects before it, one card is changed alone (stated). `lrn` 0 to 9
+  learns the card that was read last into that place, and `del` clears a place (stated).
+- `ocu` lists the firmware the charger offers, with `BETA` or `OUTDATED` after those that are so
+  (measured). `oct` installs one, by the name it has in `ocu` (stated that it triggers it; the name
+  reported by two projects). Not tried here.
+- `utc` can be set (stated). The form is taken to be the one it is read in (assumed).
+- `mcu`, the MQTT server, holds the user and the password, and is read back with both (reported,
+  #296). An `@` in the password has to be written `%40` (stated, #258).
+- `fsp` is called writable in go-e's list, but the charger says itself that it only shows the state
+  and that `psm` is the one to set (reported with its answer, #31).
 - From firmware 60 go-e's app has another scheduler, `sch_rules`, which go-e does not document. The
   three schedules here are those of firmware 59.4 and before.
 - The ground check, `nmo`, needs a restart to count (reported, #165). It and the limits of the grid are
   for the electrician: they are read and not set.
 - The moments, such as `lccfc`, `lbp`, `lwf` and `clea`, are milliseconds on the clock of `rbt`. For
   `lwf` and `clea`, which go-e calls ages, that fits a connection lost at the same moment (measured once).
+
+### Not set, and why
+
+| Values | Why |
+|---|---|
+| `nmo`, `gmtr`, `rmaf`, `rmav`, `rmif`, `rmiv`, `rsre`, `rsrr`, `ufa`, `ufe`, `ufm`, `ufs`, `uve`, `uvs`, `uvt`, `pgr`, `pdi` | The ground check protects lives, and the rest is set by the rules of the grid. They are for the electrician, and can be read. |
+| `hai`, `hsa` | They switch off the very API this is sent over, or lock it with a password. |
+| `wifis`, `delw`, and the hotspot's name and password | One mistake, and the charger is off the network. They hold passwords. |
+| `awpl`, `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc` | A price list and certificates do not fit in a request. |
+| `pco`, `smd`, `gsa`, `rsa`, `ocppti`, `ocppfai` | The charger, its controller or the factory writes them for itself. |
+| `fsp`, `di1` | They only show a state. |
 
 ## What the charger is doing
 

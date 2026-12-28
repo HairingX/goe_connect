@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from importlib.resources import files
+from itertools import zip_longest
 from typing import Self, cast
 from urllib.parse import unquote
 
@@ -27,7 +28,7 @@ LONGEST_QUERY = 456
 LONGEST_VALUE = 255
 """Characters of one value, as it is written in the address. 241 were seen to work, and 260 not."""
 
-NOT_KEPT = {"ids", "rst"}
+NOT_KEPT = {"del", "ids", "lrn", "oct", "rst"}
 """What is told to a charger and is no value of its own."""
 
 
@@ -88,10 +89,19 @@ class SimulatedCharger:
             self.was_set.append((key, value))
             said[key] = self.refuses.get(key, True)
             if said[key] is True and key not in self.ignores | NOT_KEPT:
-                self.values[key] = value
+                self.values[key] = self._kept(key, value)
         # It answers 500 when it refuses one of them, with what it says of each.
         taken = all(answer is True for answer in said.values())
         return web.json_response(said, status=200 if taken else 500)
+
+    def _kept(self, key: str, value: object) -> object:
+        """What the charger has after it was set: of its cards only what was sent is changed."""
+        if key != "cards":
+            return value
+        cards = cast(list[dict[str, object]], self.values[key])
+        changes = cast(list[dict[str, object]], value)
+        nothing: dict[str, object] = {}
+        return [card | change for card, change in zip_longest(cards, changes, fillvalue=nothing)]
 
     async def _status(self, request: web.Request) -> web.Response:
         if len(request.rel_url.raw_query_string) > LONGEST_QUERY:

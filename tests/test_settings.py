@@ -10,6 +10,7 @@ from goe_connect import (
     CHOICES,
     DETAILS,
     NUMBERS,
+    PRIVATE_TEXTS,
     SWITCHES,
     TEXTS,
     TIMES,
@@ -21,6 +22,8 @@ from goe_connect import (
     SwitchSetting,
     TextSetting,
     TimeSetting,
+    newest,
+    offered,
 )
 from goe_connect._keys import NAMED
 from goe_connect._settings import ALL
@@ -35,12 +38,12 @@ DETAIL = {one.name: one for one in DETAILS}
 
 
 def test_every_name_is_used_once() -> None:
-    names = Counter(one.name for one in (*ALL, *ACTIONS, *DETAILS))
+    names = Counter(one.name for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS))
     assert [name for name, times in names.items() if times > 1] == []
 
 
 def test_go_e_names_every_value_that_is_used() -> None:
-    assert [one.key for one in (*ALL, *ACTIONS, *DETAILS) if one.key not in NAMED] == []
+    assert [one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS) if one.key not in NAMED] == []
 
 
 def test_what_most_owners_use() -> None:
@@ -54,8 +57,13 @@ def test_what_the_electrician_sets_can_only_be_read() -> None:
     assert settable.isdisjoint({
         "nmo", "gmtr", "rmaf", "rmav", "rmif", "rmiv", "rsre", "rsrr", "ufa", "ufe", "ufm", "ufs",
         "uve", "uvs", "uvt", "pgr", "pdi", "fsp"})
-    # What would lose the connection, a password or a card.
-    assert settable.isdisjoint({"hai", "wifis", "delw", "del", "cards", "ocppss", "mqss", "oct"})
+    # What would lose the connection.
+    assert settable.isdisjoint({"hai", "hsa", "wifis", "delw"})
+
+
+def test_what_is_private_is_not_among_what_is_shown() -> None:
+    assert all(one.private for one in PRIVATE_TEXTS)
+    assert not any(one.private for one in ALL)
 
 
 @pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
@@ -68,7 +76,7 @@ def test_what_the_charger_has_is_understood_and_written_back_the_same(setting: S
     assert value is not None
     written = {setting.key: setting.write(value, raw)}
     assert setting.read(written) == value
-    if not setting.dated and setting.key != "loty":
+    if not setting.dated and not setting.sparse and setting.key != "loty":
         assert _plain(written[setting.key]) == _plain(raw[setting.key])
 
 
@@ -260,11 +268,44 @@ def test_a_detail_is_only_there_when_the_charger_gives_it() -> None:
     assert not DETAIL["card_1_energy"].exists({"cards": []})
 
 
-def test_an_action_is_there_when_the_charger_gives_its_value() -> None:
+def test_an_action_is_there_when_the_charger_shows_it() -> None:
     actions = {one.name: one for one in ACTIONS}
     assert actions["end_pause"].exists({"mcpea": None})
     assert not actions["end_pause"].exists({})
-    assert actions["restart"].exists({})
+    assert actions["restart"].exists({"rbt": 5})
+    card = {"name": "Card"}
+    assert actions["card_2_learn"].exists({"cards": [card, card]})
+    assert not actions["card_2_learn"].exists({"cards": [card]})
+
+
+def test_the_clock_is_set_in_the_chargers_own_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("goe_connect._settings.seconds_since_1970", lambda: 1_798_484_400.25)
+    clock = next(one for one in ACTIONS if one.name == "set_clock")
+    assert clock.sent() == "2026-12-28T19:00:00.250"
+    assert len(str(clock.sent())) == len(str(example_values()["utc"]))
+
+
+def test_one_cards_name_is_sent_alone() -> None:
+    assert TEXT["card_3_name"].write("Guest", example_values()) == [{}, {}, {"name": "Guest"}]
+
+
+def test_an_empty_topic_is_the_chargers_own() -> None:
+    topic = next(one for one in PRIVATE_TEXTS if one.name == "mqtt_topic")
+    assert (topic.write("", {}), topic.write("garage/", {})) == (None, "garage/")
+    assert topic.same("", "go-eCharger/123456/")
+    assert not topic.same("garage/", "go-eCharger/123456/")
+
+
+def test_the_firmware_offered() -> None:
+    raw: dict[str, object] = {"ocu": ["60.6 BETA", "59.4", "9.9", "V 057.1 OUTDATED", "V", 5]}
+    assert offered(raw) == {"60.6": "60.6 BETA", "59.4": "59.4", "9.9": "9.9",
+                            "57.1": "V 057.1 OUTDATED"}
+    assert newest(raw) == "59.4"
+
+
+@pytest.mark.parametrize("raw", [{}, {"ocu": None}, {"ocu": ["60.6 BETA"]}])
+def test_no_finished_firmware_is_offered(raw: dict[str, object]) -> None:
+    assert newest(raw) is None
 
 
 def test_a_schedule_is_sent_without_seconds_which_the_charger_has_no_room_for() -> None:

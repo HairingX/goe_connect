@@ -67,7 +67,10 @@ async def slower(charger: Charger) -> None:
 - `Charger.set()` returns when the charger has the new value. A value the charger cannot have is a
   `ValueError` and is not sent; `RefusedError` has the charger's own words, and `NotTakenError` is a
   charger that said yes and changed nothing.
-- `Charger.run()` does one of `ACTIONS`, such as ending a pause.
+- `PRIVATE_TEXTS` are set the same way. They can hold a password or join a group of chargers, so
+  they are apart from what can be shown.
+- `Charger.run()` does one of `ACTIONS`, such as ending a pause or learning a card.
+- `Charger.install()` installs a firmware from `offered()`; `newest()` is the newest finished one.
 - `Charger.send_power()` tells the charger the house's power, for charging with surplus solar power.
 - `DETAILS` are the values that can only be read. The limits of the grid and the ground check are
   among them: the electrician sets those.
