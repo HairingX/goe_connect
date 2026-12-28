@@ -140,7 +140,7 @@ async def test_a_charger_that_lacks_a_value_is_read_all_the_same(
 
 async def test_a_controller_is_no_charger(client: GoeClient, charger: SimulatedCharger) -> None:
     del charger.values["car"]
-    with pytest.raises(ResponseError, match="not a charger"):
+    with pytest.raises(ResponseError, match="no car"):
         await Charger(client).update()
 
 

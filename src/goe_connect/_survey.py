@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from typing import cast
 
 from ._details import DETAILS, Kind
-from ._keys import NAMED
+from ._keys import NAMED, PRIVATE
 from ._settings import ACTIONS, ALL
 from ._state import parse_state
 
@@ -33,7 +33,11 @@ def lacking(raw: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(one.name for one in (*ALL, *ACTIONS, *DETAILS) if not one.exists(raw))
 
 
-def _form(key: str, value: object) -> str:
+NOTHING = ("null", "empty list")
+"""The forms of a value that has none yet."""
+
+
+def _form(value: object, names: bool) -> str:
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -43,23 +47,36 @@ def _form(key: str, value: object) -> str:
     if isinstance(value, str):
         return "text"
     if isinstance(value, list):
-        return "list"
-    inside = sorted(cast(Mapping[str, object], value))
-    # The names inside a value nobody knows could be private.
-    return f"object of {', '.join(inside)}" if key in NAMED else f"object of {len(inside)}"
+        items = [_form(item, names) for item in cast(list[object], value)]
+        if not items:
+            return "empty list"
+        # Numbers have their meaning by their place, while other lists grow and shrink.
+        length = f"{len(items)} " if set(items) == {"number"} else ""
+        return f"list of {length}{' or '.join(sorted(set(items)))}"
+    inside = cast(Mapping[str, object], value)
+    return f"object of {', '.join(sorted(inside))}" if names else f"object of {len(inside)}"
 
 
 def forms(raw: Mapping[str, object]) -> dict[str, str]:
-    """The form of each value the charger gives, without the value: to be kept and compared."""
-    return {key: _form(key, value) for key, value in raw.items()}
+    """The form of each value the charger gives, without the value: to be kept and compared.
+
+    The names inside an object are given when they are go-e's own; else they could be private.
+    """
+    return {key: _form(value, key == "cards" or (key in NAMED and key not in PRIVATE))
+            for key, value in raw.items()}
 
 
 def compare_forms(before: Mapping[str, str], after: Mapping[str, str]) -> dict[str, object]:
-    """What came, what went and what has another form, as after a new firmware.
-
-    A value that is or was null has no form to compare.
-    """
-    changed = {key: f"{before[key]} -> {after[key]}" for key in sorted(before.keys() & after.keys())
-               if before[key] != after[key] and "null" not in (before[key], after[key])}
-    return {"new": sorted(after.keys() - before.keys()), "gone": sorted(before.keys() - after.keys()),
-            "changed": changed}
+    """What came, what went, what has another form, and what no longer or only now has a value,
+    as after a new firmware."""
+    both = sorted(before.keys() & after.keys())
+    return {
+        "new": sorted(after.keys() - before.keys()),
+        "gone": sorted(before.keys() - after.keys()),
+        "changed": {key: f"{before[key]} -> {after[key]}" for key in both if before[key] != after[key]
+                    and before[key] not in NOTHING and after[key] not in NOTHING},
+        "no_value_now": [key for key in both
+                         if after[key] in NOTHING and before[key] not in NOTHING],
+        "a_value_now": [key for key in both
+                        if before[key] in NOTHING and after[key] not in NOTHING],
+    }
