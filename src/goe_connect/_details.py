@@ -53,6 +53,10 @@ class Detail:
         """Whether this charger gives it."""
         return self._place(raw).exists(raw)
 
+    def given(self, raw: Raw) -> bool:
+        """Whether this charger gives it a value that is not null."""
+        return self._place(raw).given(raw)
+
     def read(self, raw: Raw) -> float | bool | str | None:
         """The value as a person reads it, a moment as seconds since it; None when it is not
         given or not in a form that is known."""
@@ -89,6 +93,10 @@ def _charging_time(value: object, now: object) -> float | None:
 
 class _Any(Setting[object]):
     """A value in whatever form it has."""
+
+    def exists(self, raw: Raw) -> bool:
+        """Whether the charger gives it, also as null: many are null until there is something."""
+        return self._found(raw)
 
     def _of(self, inner: object) -> object:
         return inner
