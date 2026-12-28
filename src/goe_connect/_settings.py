@@ -26,7 +26,8 @@ class NotPossibleError(ValueError):
 
         Args:
             reason: `out_of_range`, `not_whole`, `no_choice`, `whole_minutes`, `wrong_form`,
-                `too_long` or `not_there`.
+                `too_long`, `not_there` or `overruled`, when another setting makes it count for
+                nothing.
             limits: `low` and `high` when it is out of range.
         """
         text = reason.replace("_", " ")
@@ -80,6 +81,8 @@ class Setting[T]:
     """Whether it can hold a password or give access, so that it must not be shown or kept."""
     either: Setting[T] | None = None
     """Where a charger without this value has it instead."""
+    overruled_by: str | None = None
+    """A value that makes this one count for nothing while it holds something."""
 
     def _of(self, inner: object) -> T | None:
         raise NotImplementedError
@@ -94,7 +97,8 @@ class Setting[T]:
     def needs(self) -> tuple[str, ...]:
         """The charger's values `write` has to know."""
         own = (self.key,) if self.path or self.either else ()
-        return own + ((self.either.key,) if self.either else ())
+        return (*own, *((self.either.key,) if self.either else ()),
+                *((self.overruled_by,) if self.overruled_by else ()))
 
     def on(self, raw: Raw) -> Setting[T]:
         """The setting as this charger has it."""
@@ -105,8 +109,19 @@ class Setting[T]:
         return one == other
 
     def exists(self, raw: Raw) -> bool:
-        """Whether this charger has it."""
-        return self.on(raw)._found(raw)
+        """Whether this charger has it. From firmware 61 one gives null for what it does not have."""
+        there = self.on(raw)
+        return there._found(raw) and (there._null_counts() or there._inner(raw) is not None)
+
+    def _null_counts(self) -> bool:
+        """Whether null is something it can be set to."""
+        return False
+
+    def _inner(self, raw: Raw) -> object:
+        inner: object = raw
+        for step in (self.key, *self.path):
+            inner = cast(Mapping[str | int, object], inner)[step]
+        return inner
 
     def _found(self, raw: Raw) -> bool:
         inner: object = raw
@@ -124,12 +139,7 @@ class Setting[T]:
         """What it is set to; None when it is not set, or not in a form that is known."""
         if (there := self.on(raw)) is not self:
             return there.read(raw)
-        if not self._found(raw):
-            return None
-        inner: object = raw
-        for step in (self.key, *self.path):
-            inner = cast(Mapping[str | int, object], inner)[step]
-        return self._of(inner)
+        return self._of(self._inner(raw)) if self._found(raw) else None
 
     def write(self, value: T, raw: Raw) -> object:
         """The charger's whole value with this set to `value`.
@@ -142,6 +152,8 @@ class Setting[T]:
         """
         if (there := self.on(raw)) is not self:
             return there.write(value, raw)
+        if self.overruled_by is not None and raw.get(self.overruled_by):
+            raise NotPossibleError(self.name, "overruled")
         self._check(value, raw)
         wanted = self._to(value)
         if not self.path:
@@ -186,6 +198,10 @@ class NumberSetting(Setting[float]):
     @override
     def needs(self) -> tuple[str, ...]:
         return (*super().needs, *self.capped_by)
+
+    @override
+    def _null_counts(self) -> bool:
+        return self.off is not None
 
     def highest(self, raw: Raw) -> float:
         """The highest this charger can be set to."""
@@ -355,12 +371,14 @@ class Action:
 
     def on(self, raw: Raw) -> Action:
         """The action as this charger has it."""
-        return self.either if self.either and self.key not in raw else self
+        return self.either if self.either and raw.get(self.key) is None else self
 
     def exists(self, raw: Raw) -> bool:
         """Whether this charger has it."""
+        if not self.known_by:
+            return self.key in raw
         return any(Setting[object](name=self.name, key=str(key), path=path).exists(raw)
-                   for key, *rest in self.known_by or ((self.key,),) for path in (tuple(rest),))
+                   for key, *rest in self.known_by for path in (tuple(rest),))
 
     def sent(self) -> object:
         """What the charger is sent."""
@@ -395,8 +413,8 @@ def _currents() -> tuple[NumberSetting, ...]:
                       capped_by=SIZE_AND_LIMIT),
         NumberSetting(name="temporary_current", key="tcl", low=0, high=32, unit="A", lowest_on=6, off=0,
                       capped_by=SIZE_AND_LIMIT),
-        *(NumberSetting(name=f"button_current_{index + 1}", key="clp", path=(index,), low=6,
-                        high=32, unit="A", capped_by=SIZE) for index in range(5)),
+        *(NumberSetting(name=f"button_current_{index + 1}", key="clp", path=(index,), low=0,
+                        high=32, unit="A", lowest_on=6, capped_by=SIZE) for index in range(5)),
         NumberSetting(name="adapter_limit_1_phase", key="la1", low=6, high=ADAPTER, unit="A"),
         NumberSetting(name="adapter_limit_3_phase", key="la3", low=6, high=ADAPTER, unit="A"),
         NumberSetting(name="load_balancing_fallback", key="lof", low=0, high=32, unit="A", lowest_on=6),
@@ -415,11 +433,12 @@ def _lengths() -> tuple[NumberSetting, ...]:
     }
     seconds = {
         "phase_switch_pause": "psmd", "simulated_unplugging_time": "sumd", "energy_mix_afterglow": "emx",
+        "activation_timeout": "txt",
     }
     delays = {
         "delay_scheduler_start": "rdbs", "delay_scheduler_stop": "rdes",
         "delay_price_start": "rdbf", "delay_price_stop": "rdef", "delay_after_outage": "rdre",
-        "delay_after_plugging": "rdpl", "activation_timeout": "txt", "ocpp_heartbeat": "ocpph",
+        "delay_after_plugging": "rdpl", "ocpp_heartbeat": "ocpph",
         "ocpp_meter_interval": "ocppi", "ocpp_clock_interval": "ocppai",
     }
     return (
@@ -437,8 +456,8 @@ def _powers() -> tuple[NumberSetting, ...]:
     return tuple(
         NumberSetting(name=name, key=key, low=low, high=50_000, step=10, unit="W", whole=False)
         for name, key, low in (
-            ("solar_start_power", "fst", 0), ("solar_grid_target", "pgt", -50_000),
-            ("solar_battery_priority", "po", -50_000), ("solar_stop_hysteresis", "sh", 0),
+            ("solar_start_power", "fst", -50_000), ("solar_grid_target", "pgt", -50_000),
+            ("solar_priority_offset", "po", -50_000), ("solar_stop_hysteresis", "sh", 0),
             ("solar_phase_hysteresis", "psh", 0), ("solar_three_phase_level", "spl3", 0),
             ("zero_feed_in_offset", "zfo", -50_000),
         ))
@@ -485,6 +504,8 @@ SWITCHES: tuple[SwitchSetting, ...] = (
 LOCK_WHEN = {"always_locked": 0, "locked_with_car": 1, "locked_while_charging": 2,
              "never_locked": 3}
 SCHEDULE = {"off": 0, "allow": 1, "block": 2, "allow_from_grid": 3, "block_from_grid": 4}
+RULES = "sch_rules"
+"""The scheduler of firmware 60. The three schedules count while it has no rules."""
 DAYS = {"weekdays": "sch_week", "saturday": "sch_satur", "sunday": "sch_sund"}
 
 CHOICES: tuple[ChoiceSetting, ...] = (
@@ -511,13 +532,15 @@ CHOICES: tuple[ChoiceSetting, ...] = (
     ChoiceSetting(name="iso_15118", key="iso2en", choices={"off": 0, "optional": 1, "forced": 2}),
     OrderSetting(name="phase_order", key="map", choices={
         "_".join(order): 0 for order in permutations("123")}),
-    *(ChoiceSetting(name=f"schedule_{day}", key=key, path=("control",), choices=SCHEDULE)
+    *(ChoiceSetting(name=f"schedule_{day}", key=key, path=("control",), choices=SCHEDULE,
+                    overruled_by=RULES)
       for day, key in DAYS.items()),
 )
 
 TIMES: tuple[TimeSetting, ...] = (
     TimeSetting(name="ready_by", key="att", everyday=True),
-    *(TimeSetting(name=f"schedule_{day}_{number + 1}_{edge}", key=key, path=("ranges", number, edge))
+    *(TimeSetting(name=f"schedule_{day}_{number + 1}_{edge}", key=key, path=("ranges", number, edge),
+                  overruled_by=RULES)
       for day, key in DAYS.items() for number in range(2) for edge in ("begin", "end")),
 )
 
@@ -543,7 +566,7 @@ ADDRESS = r"([a-z]+://[^\s\x00-\x1f]+)?"
 
 PRIVATE_TEXTS: tuple[TextSetting, ...] = (
     TextSetting(name="mqtt_server", key="mcu", pattern=ADDRESS, longest=200, private=True),
-    TextSetting(name="mqtt_topic", key="mtp", resets=True, longest=100, private=True),
+    TextSetting(name="mqtt_topic", key="mtp", resets=True, pattern=r"[^\x00-\x1f]+/", longest=100, private=True),
     TextSetting(name="mqtt_discovery_topic", key="mht", resets=True, longest=100, private=True),
     TextSetting(name="ocpp_server", key="ocppu", pattern=ADDRESS, longest=200, private=True),
     TextSetting(name="ocpp_card", key="ocppd", private=True),
@@ -555,6 +578,7 @@ PRIVATE_TEXTS: tuple[TextSetting, ...] = (
 def _card_actions(number: int) -> tuple[Action, ...]:
     name, card = f"card_{number + 1}", (("cards", number), (f"c{number}n",))
     return (
+        Action(name=f"{name}_activate", key="trx", value=number + 1, known_by=card),
         Action(name=f"{name}_learn", key="lrn", value=number, known_by=card),
         Action(name=f"{name}_delete", key="del", value=number, known_by=card),
         Action(name=f"{name}_reset_energy", key="cards", value=only(number, {"energy": 0}), known_by=card,
@@ -564,6 +588,7 @@ def _card_actions(number: int) -> tuple[Action, ...]:
 
 ACTIONS: tuple[Action, ...] = (
     Action(name="activate", key="trx", value=0),
+    Action(name="end_activation", key="trx", value=None),
     *(Action(name=name, key=key, value=None) for name, key in {
         "end_pause": "mcpea", "end_delay_scheduler_start": "rdbse",
         "end_delay_scheduler_stop": "rdese", "end_delay_price_start": "rdbfe",

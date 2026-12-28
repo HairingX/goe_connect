@@ -1,8 +1,10 @@
 """What else a charger tells: values shown as they are, each with its place and unit."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import cast
 
 from ._settings import Path, Raw, Setting
 
@@ -17,6 +19,8 @@ class Kind(StrEnum):
     NUMBER = "number"
     YES_NO = "yes_no"
     CHOICE = "choice"
+    CHARGING_TIME = "charging_time"
+    """How long it charged: a length, or while it charges the moment it started."""
     SINCE_START = "since_start"
     """A moment, in milliseconds after the charger started."""
 
@@ -53,6 +57,8 @@ class Detail:
         """The value as a person reads it, a moment as seconds since it; None when it is not
         given or not in a form that is known."""
         value = self._place(raw).read(raw)
+        if self.kind is Kind.CHARGING_TIME:
+            return _charging_time(value, raw.get("rbt"))
         if self.kind is Kind.YES_NO:
             return value if isinstance(value, bool) else None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -66,6 +72,19 @@ class Detail:
                 return None
             return max(0.0, now - value) / 1000
         return round(value / self.scale + self.offset, 6)
+
+
+def _charging_time(value: object, now: object) -> float | None:
+    """Seconds, from an object with a `type`, 0 for a start and 1 for a length, and a `value`."""
+    if not isinstance(value, dict):
+        return None
+    parts = cast(Mapping[str, object], value)
+    kind, number = parts.get("type"), parts.get("value")
+    if not isinstance(number, (int, float)):
+        return None
+    if kind == 1:
+        return number / 1000
+    return max(0.0, now - number) / 1000 if kind == 0 and isinstance(now, (int, float)) else None
 
 
 class _Any(Setting[object]):
@@ -111,6 +130,13 @@ DETAILS: tuple[Detail, ...] = (
               average_solar_power="pvopt_averagePPv", average_battery_power="pvopt_averagePAkku"),
     *_numbers(None, phases_in_use="pnp", activated_by="trx", digital_input_states="din", wifi_errors="wsc"),
     Detail(name="last_card", key="lrc", offset=1),
+    Detail(name="charging_time", key="cdi", kind=Kind.CHARGING_TIME, unit="s"),
+    *(Detail(name=name, key="cll", path=(inside,), unit="A") for name, inside in (
+        ("adapter_current_limit", "adapterCurrentLimit"),
+        ("unbalance_current_limit", "unsymetryCurrentLimit"),
+        ("solar_current_limit", "pvSurplus"))),
+    Detail(name="total_calibrated_energy", key="eto_mid", unit="kWh", scale=1000),
+    Detail(name="session_calibrated_energy", key="wh_mid", unit="kWh", scale=1000),
     Detail(name="session_solar_energy", key="whs", unit="kWh", scale=1000),
     Detail(name="session_battery_energy", key="whb", unit="kWh", scale=1000),
     Detail(name="session_grid_energy", key="whg", unit="kWh", scale=1000),
@@ -134,6 +160,7 @@ DETAILS: tuple[Detail, ...] = (
             wifi_failed="lwf", cloud_failed="clea"),
     Detail(name="failsafe", key="fse", kind=Kind.YES_NO),
     *_numbers("A", failsafe_current="fsi"),
+    *_numbers(None, failsafe_countdown="fsc"),
     # Set by the electrician, by the rules of the grid. They are shown and never changed.
     Detail(name="ground_check_off", key="nmo", kind=Kind.YES_NO),
     Detail(name="under_frequency_mode", key="ufm", kind=Kind.CHOICE, choices=(

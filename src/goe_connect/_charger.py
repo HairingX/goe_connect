@@ -6,18 +6,20 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
+from typing import cast
 
 from ._client import CannotConnectError, GoeClient, NotTakenError, ResponseError
 from ._details import DETAILS
 from ._firmware import KEY as FIRMWARE_KEY
 from ._firmware import number, offered
 from ._plan import ChargingPlan
-from ._settings import ACTIONS, ALL, Action, NotPossibleError, Setting
+from ._rules import MOST_RULES, Rule
+from ._settings import ACTIONS, ALL, RULES, Action, NotPossibleError, Setting
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
 
 MORE_KEYS = tuple(sorted(
-    {FIRMWARE_KEY, *(one.key for one in (*ALL, *DETAILS)),
+    {FIRMWARE_KEY, RULES, *(one.key for one in (*ALL, *DETAILS)),
      *(one.either.key for one in ALL if one.either),
      *(one.either for one in DETAILS if one.either),
      *(str(place[0]) for one in ACTIONS for place in one.known_by or ((one.key,),))} - set(KEYS)))
@@ -25,6 +27,9 @@ MORE_KEYS = tuple(sorted(
 
 MORE_EVERY = 30.0
 """Seconds between readings of them: they seldom change, and every value loads the charger."""
+
+EVERY_CHARGER = "rbt"
+"""Asked for along with what a charger can lack, as an answer without any value is an error."""
 
 TAKES = 5.0
 """Seconds a charger gets to show that it has taken a setting."""
@@ -71,6 +76,7 @@ class Charger:
         self._tracker = StatusTracker()
         self._more: Mapping[str, object] = {}
         self._more_at: float | None = None
+        self._sure_at: float | None = None
         self._ran = 0.0
         """ms the charger had run at the last reading."""
         self._changes = 0
@@ -110,7 +116,7 @@ class Charger:
     async def set[T](self, setting: Setting[T], value: T) -> None:
         """Set one thing, and see that the charger has it.
 
-        The next `update` reads every setting again.
+        The next `update` has it. What else changed with it can take half a minute to show.
 
         Raises:
             NotPossibleError: this charger cannot be set to `value`. Nothing was sent.
@@ -122,20 +128,53 @@ class Charger:
         async with self._setting:
             raw: Mapping[str, object] = {}
             if setting.needs:
-                raw = await self._client.read(setting.needs)
+                raw = await self._client.read((*setting.needs, EVERY_CHARGER))
             there, wanted = setting.on(raw), setting.write(value, raw)
             await self._write(there.key, wanted)
-            until = self._clock() + TAKES
-            while not setting.same(value, there.read(await self._client.read((there.key,)))):
-                if self._clock() >= until:
-                    raise NotTakenError(setting.name)
-                await asyncio.sleep(LOOK_AGAIN)
-            self._changes += 1
-            self._more_at = None
+            await self._taken(there.key, lambda now: setting.same(value, there.read(now)),
+                              setting.name)
+
+    async def set_rule(self, number: int, rule: Rule | None) -> None:
+        """Set one rule of the scheduler of firmware 60, or take it away.
+
+        Args:
+            number: which one, from 1. One more than there are adds it.
+            rule: None takes it away, and those after it move one up.
+
+        Raises:
+            NotPossibleError: the charger has no such scheduler or no such rule, or its rules
+                together are longer than a request has room for. Nothing was sent.
+            RefusedError: the charger said no.
+            NotTakenError: it said yes, and some seconds later still has other rules.
+        """
+        async with self._setting:
+            found = (await self._client.read((RULES, EVERY_CHARGER))).get(RULES)
+            if not isinstance(found, list):
+                raise NotPossibleError("schedule", "not_there")
+            wanted = list(cast(list[object], found))
+            last = len(wanted) if rule is None else min(len(wanted) + 1, MOST_RULES)
+            if not 1 <= number <= last:
+                raise NotPossibleError("schedule", "out_of_range", low=1, high=last)
+            wanted[number - 1:number] = [] if rule is None else [rule.write()]
+            await self._write(RULES, wanted)
+            await self._taken(RULES, lambda now: now.get(RULES) == wanted, "schedule")
+
+    async def _taken(
+        self, key: str, done: Callable[[Mapping[str, object]], bool], what: str
+    ) -> None:
+        """Wait until the charger has what it was set to, and keep that for the next reading."""
+        until = self._clock() + TAKES
+        while not done(now := await self._client.read((key,))):
+            if self._clock() >= until:
+                raise NotTakenError(what)
+            await asyncio.sleep(LOOK_AGAIN)
+        self._changes += 1
+        self._more, self._more_at = {**self._more, **now}, self._sure_at
 
     async def _write(self, key: str, value: object) -> None:
         self._changes += 1
-        self._more_at = None
+        # Until it is seen to be taken, nothing that was read before is sure.
+        self._sure_at, self._more_at = self._more_at, None
         await self._client.write({key: value})
 
     async def run(self, action: Action) -> None:
@@ -194,7 +233,8 @@ class Charger:
     ) -> None:
         """Tell the charger the house's power now, in W, for charging with surplus solar power.
 
-        It has to be sent about every 5 seconds: the charger forgets it after about 10.
+        It has to be sent about every 5 seconds. Send a `grid` of 0 when no more will come, as the
+        charger may go on with the last numbers.
 
         Args:
             grid: taken from the grid; below 0 when power is fed in.

@@ -20,6 +20,7 @@ from ._firmware import newest, offered
 from ._keys import redact, scrub, secrets, unnamed
 from ._mapping import ValueChange, ValueMatch, changes, flatten, matches, restless
 from ._plan import Block, ChargingPlan
+from ._rules import WEEKDAYS, Rule, rules
 from ._settings import (
     ACTIONS,
     CHOICES,
@@ -51,6 +52,7 @@ __all__ = [
     "SWITCHES",
     "TEXTS",
     "TIMES",
+    "WEEKDAYS",
     "Action",
     "Block",
     "CannotConnectError",
@@ -74,6 +76,7 @@ __all__ = [
     "Reading",
     "Reason",
     "RefusedError",
+    "Rule",
     "ResponseError",
     "Setting",
     "StatusTracker",
@@ -90,6 +93,7 @@ __all__ = [
     "parse_state",
     "redact",
     "restless",
+    "rules",
     "scrub",
     "secrets",
     "unnamed",

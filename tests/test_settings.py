@@ -97,6 +97,8 @@ def _plain(value: object) -> str:
     ("min_charging_time", 5, 300_000),
     ("phase_switch_pause", 2, 2000),
     ("temporary_current", 0, None),
+    ("activation_timeout", 120, 120_000),
+    ("solar_start_power", -1350, -1350),
 ])
 def test_a_number_is_sent_in_the_chargers_unit(name: str, value: float, sent: object) -> None:
     assert NUMBER[name].write(value, example_values()) == sent
@@ -202,6 +204,13 @@ def test_one_part_of_a_schedule_leaves_the_rest() -> None:
 def test_one_current_of_the_button_leaves_the_others() -> None:
     raw: dict[str, object] = {"clp": [6, 10, 12, 14, 16]}
     assert NUMBER["button_current_2"].write(11, raw) == [6, 11, 12, 14, 16]
+
+
+def test_a_step_of_the_button_can_be_skipped() -> None:
+    raw: dict[str, object] = {"clp": [6, 10, 12, 14, 16]}
+    assert NUMBER["button_current_3"].write(0, raw) == [6, 10, 0, 14, 16]
+    with pytest.raises(NotPossibleError):
+        NUMBER["button_current_3"].write(5, raw)
 
 
 @pytest.mark.parametrize("raw", [{}, {"clp": [6]}, {"clp": None}, {"clp": {"x": 1}}])
@@ -396,3 +405,40 @@ def test_a_moment_before_the_last_restart_is_not_given() -> None:
 
 def test_the_cards_are_counted_from_1() -> None:
     assert (DETAIL["last_card"].read({"lrc": 0}), DETAIL["activated_by"].read({"trx": 1})) == (1, 1)
+
+
+def test_null_is_what_a_charger_does_not_have() -> None:
+    """Firmware 61 gives a charger with a fixed cable `ust` null instead of leaving it out."""
+    lock = CHOICE["cable_lock"]
+    assert not lock.exists({"ust": None}) and lock.exists({"ust": 0})
+    assert NUMBER["energy_limit"].exists({"dwo": None})
+    assert next(one for one in ACTIONS if one.name == "end_pause").exists({"mcpea": None})
+    empty: dict[str, object] = {"cards": None, "c0e": 5, "c0n": "Ann"}
+    reset = next(one for one in ACTIONS if one.name == "card_1_reset_energy")
+    assert reset.exists(empty) and reset.on(empty).key == "c0e"
+    assert TEXT["card_1_name"].read(empty) == "Ann"
+
+
+def test_the_old_schedules_are_not_set_while_the_new_scheduler_has_rules() -> None:
+    """The charger would say yes, and nothing would come of it."""
+    raw = example_values() | {"sch_rules": [{"enabled": True}]}
+    for setting in (CHOICE["schedule_sunday"], TIME["schedule_sunday_1_end"]):
+        value = setting.read(raw)
+        assert value is not None and setting.needs == ("sch_sund", "sch_rules")
+    with pytest.raises(NotPossibleError) as raised:
+        CHOICE["schedule_sunday"].write("allow", raw)
+    assert raised.value.reason == "overruled"
+    CHOICE["schedule_sunday"].write("allow", raw | {"sch_rules": []})
+
+
+def test_an_mqtt_topic_ends_as_the_charger_needs_it_to() -> None:
+    topic = next(one for one in PRIVATE_TEXTS if one.name == "mqtt_topic")
+    with pytest.raises(NotPossibleError):
+        topic.write("garage", {})
+
+
+@pytest.mark.parametrize(("value", "seconds"), [
+    ({"type": 1, "value": 34_299}, 34.299), ({"type": 0, "value": 4000}, 6), (None, None),
+    ({"type": 0, "value": None}, None), ({"type": 2, "value": 5}, None)])
+def test_how_long_it_charged(value: object, seconds: float | None) -> None:
+    assert DETAIL["charging_time"].read({"cdi": value, "rbt": 10_000}) == seconds

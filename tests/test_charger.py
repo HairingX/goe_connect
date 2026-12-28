@@ -348,3 +348,32 @@ async def test_what_was_read_while_something_was_set_is_not_kept(
     go_on.set()
     await reading
     assert ZERO_FEED_IN.read((await one.update()).values) is True
+
+
+async def test_setting_something_costs_the_charger_few_requests(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client, clock=lambda: 0.0)
+    await one.update()
+    asked = len(charger.asked)
+    await one.set(ZERO_FEED_IN, True)
+    assert ZERO_FEED_IN.read((await one.update()).values) is True
+    assert charger.asked[asked:] == [("fzf",), KEYS]
+
+
+async def test_what_the_charger_lacks_is_told_so(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    del charger.values["clp"]
+    with pytest.raises(NotPossibleError) as raised:
+        await Charger(client).set(NUMBER["button_current_1"], 10)
+    assert raised.value.reason == "not_there"
+
+
+async def test_what_was_not_taken_is_read_again(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client)
+    await one.update()
+    charger.ignores.add("fzf")
+    with pytest.raises(NotTakenError):
+        await one.set(ZERO_FEED_IN, True)
+    charger.values["fzf"] = True
+    assert ZERO_FEED_IN.read((await one.update()).values) is True
