@@ -244,7 +244,7 @@ class NumberSetting(Setting[float]):
             return None
         value = round(inner / self.scale, 6)
         # The charger keeps some numbers with seven digits: 250.7 comes back as 250.6999969.
-        near = round(round(value / self.step) * self.step, 6)
+        near = round(float(round(value / self.step) * self.step), 6)
         return near if self.same(near, value) else value
 
     @override
