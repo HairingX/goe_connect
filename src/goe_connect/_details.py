@@ -1,6 +1,7 @@
 """What else a charger tells: values shown as they are, each with its place and unit."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -11,6 +12,10 @@ from ._settings import Path, Raw, Setting
 
 LATE = 60_000
 """ms a moment can be ahead of the clock it is compared to, as the two are read one after the other."""
+
+
+CREDENTIALS = re.compile(r"://[^\s/@]*@")
+"""The user and password of an address."""
 
 
 class Kind(StrEnum):
@@ -69,7 +74,8 @@ class Detail:
         if self.kind is Kind.YES_NO:
             return value if isinstance(value, bool) else None
         if self.kind is Kind.TEXT:
-            return value if isinstance(value, str) and value else None
+            # An error can quote the address it failed at, with the user and password in it.
+            return CREDENTIALS.sub("://", value) if isinstance(value, str) and value else None
         if self.kind is Kind.COUNT:
             return float(len(cast(list[object], value))) if isinstance(value, list) else None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -78,8 +84,8 @@ class Detail:
             return next((name for name, number in self.choices if number == value), None)
         if self.kind is Kind.SINCE_START:
             now = raw.get("rbt")
-            # A moment that is to come was before the charger last started.
-            if not isinstance(now, (int, float)) or value > now + LATE:
+            # A moment that is to come was before the charger last started, and 0 is never.
+            if not isinstance(now, (int, float)) or value > now + LATE or value == 0:
                 return None
             return max(0.0, now - value) / 1000
         return round(value / self.scale + self.offset, 6)

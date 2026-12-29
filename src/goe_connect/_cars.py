@@ -63,7 +63,7 @@ def own_car(
 ) -> Car:
     """A car its owner describes, for one that is not in the list or behaves otherwise.
 
-    The name is what the charger is given, so go-e's app shows it as well.
+    The name is what the charger is given.
 
     Raises:
         NotPossibleError: the name is empty, too long or that of a car in the list, or a number is
@@ -84,6 +84,12 @@ def own_car(
                woken=woken, pause=pause, one_phase=one_phase)
 
 
+def is_own(raw: Mapping[str, object]) -> bool:
+    """Whether the car that is chosen has a name its owner gave it, which can be private."""
+    own = raw.get(KEY)
+    return isinstance(own, str) and bool(own) and car(raw) is None
+
+
 def car(raw: Mapping[str, object], own_cars: Iterable[Car] = ()) -> Car | None:
     """The car that is chosen, of the list and of `own_cars`; None for one that is in neither."""
     own = raw.get(KEY)
@@ -97,7 +103,7 @@ def with_it(wanted: Car, before: Car | None) -> dict[str, object]:
     """The charger's values to set for a car.
 
     The phases are the owner's own choice, so they are changed only for a car that has one phase,
-    and set free again after it.
+    and left for the charger to choose after such a car.
     """
     values: dict[str, object] = {
         KEY: wanted.own, "mca": wanted.lowest_current, "acp": wanted.can_pause, "su": wanted.woken,

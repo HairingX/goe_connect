@@ -74,7 +74,7 @@ def test_what_is_private_is_not_among_what_is_shown() -> None:
     assert all(one.private for one in PRIVATE_TEXTS)
     # The charger's and the cards' names, and what a tariff says, are the owner's own to show.
     assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt", "wan"}
-    # Of these only how many, a channel or whether there is an error text is given.
+    # Of these only how many, a channel, or an error's text without any user and password is given.
     assert {one.key for one in DETAILS if one.key in PRIVATE} == {
         "cards", "ccw", "scan", "ctrls", "mlr", "ocpple", "cle", "dsrc"}
 
@@ -262,7 +262,8 @@ def test_every_detail_is_read_or_not_given(detail: Detail) -> None:
     value = detail.read(raw)
     if value is None:
         inner = raw.get(detail.key) if not detail.path else None
-        assert inner is None or not detail.exists(raw)
+        # A moment of 0 is never.
+        assert inner in (None, 0) or not detail.exists(raw)
     else:
         assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str, Kind.TEXT: str}.get(
             detail.kind, float))
@@ -475,3 +476,12 @@ def test_a_list_is_counted_and_a_text_is_given_when_there_is_one() -> None:
     assert [DETAIL["network_route"].read({"nif": value}) for value in ("st", "", None)] == [
         "st", None, None]
     assert DETAIL["wifi_bandwidth"].read({"wbw": 1}) == 20
+
+
+def test_an_error_text_never_has_a_user_and_password() -> None:
+    text = "connect to mqtts://me:my-password@192.0.2.1:8883 failed"
+    assert DETAIL["mqtt_error"].read({"mlr": text}) == "connect to mqtts://192.0.2.1:8883 failed"
+
+
+def test_a_moment_of_0_is_never() -> None:
+    assert DETAIL["controller_searched"].read({"lcs": 0, "rbt": 6_900_742_833}) is None

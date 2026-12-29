@@ -11,6 +11,8 @@ from goe_connect import (
     NotTakenError,
     car,
     own_car,
+    redact,
+    secrets,
 )
 from goe_connect import _charger as module
 from goe_connect.testing import SimulatedCharger
@@ -122,3 +124,22 @@ async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_gi
         await Charger(client).set_car(CAR["renault_zoe"])
     assert raised.value.limits == {"low": 6, "high": 8}
     assert charger.was_set == []
+
+
+async def test_the_phases_are_set_free_after_a_one_phase_car_of_ones_own(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    mine = own_car("My one-phase car", one_phase=True)
+    one = Charger(client)
+    charger.values["psm"] = 2
+    await one.set_car(mine, [mine])
+    assert charger.values["psm"] == 1
+    await one.set_car(CAR["skoda_enyaq"], [mine])
+    assert charger.values["psm"] == 0
+
+
+def test_a_name_an_owner_gave_a_car_is_not_shared() -> None:
+    raw: dict[str, object] = {"ct": "Inas Zoe", "fna": "Charger", "cle": "error for Inas Zoe"}
+    assert redact(raw)["ct"] == "**REDACTED**"
+    assert "Inas Zoe" in secrets(raw)
+    assert redact({"ct": "SkodaEnyaq"})["ct"] == "SkodaEnyaq"
+    assert redact({"ct": ""})["ct"] == ""
