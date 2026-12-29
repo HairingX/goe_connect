@@ -34,7 +34,7 @@ PRIVATE = frozenset("""
     c0i c0n c1i c1n c2i c2n c3i c3n c4i c4n c5i c5n c6i c6n c7i c7n c8i c8n c9i c9n cak
     cards ccd cce ccw cert cle ctrls data dll dns dsrc evt fna gsa host iccid imei imsi log
     lri mcu mht mia mlr mtp ocppcc ocppck ocppd ocpple ocppsc ocppti ocpptt ocppu pass pco
-    scan smd sock sse tsi wcb wfb wifis wpb wsl wsm
+    scan smd sock sse tsi wak wan wcb wfb wifis wpb wsl wsm
 """.split())
 """Values that name a person, a place, a network, a card or the charger itself, or give access."""
 

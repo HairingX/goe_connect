@@ -139,7 +139,7 @@ class Charger:
             if setting.needs:
                 raw = await self._client.read((*setting.needs, EVERY_CHARGER))
             there, wanted = setting.on(raw), setting.write(value, raw)
-            if setting.silences and not value:
+            if setting.silences is not None and value == setting.silences:
                 # It can stop answering before it has said yes.
                 with suppress(CannotConnectError):
                     await self._write(there.key, wanted)

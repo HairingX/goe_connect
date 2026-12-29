@@ -392,6 +392,17 @@ async def test_the_local_api_is_off_when_the_charger_answers_no_more(
         await Charger(client).set(LOCAL_API, True)
 
 
+async def test_a_login_on_the_local_api_locks_us_out(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    login = next(one for one in SWITCHES if one.name == "local_api_login")
+    charger.values["hsa"] = False
+    setting = asyncio.create_task(Charger(client).set(login, True))
+    while not charger.was_set:
+        await asyncio.sleep(0.001)
+    charger.answer = (401, "")
+    await setting
+
+
 async def test_a_local_api_that_stays_on_is_an_error(
         client: GoeClient, charger: SimulatedCharger) -> None:
     charger.ignores.add("hai")

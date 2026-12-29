@@ -45,8 +45,9 @@ def test_every_name_is_used_once() -> None:
 
 
 def test_go_e_names_every_value_that_is_used() -> None:
-    # A charger was seen to have the cloud's switch, which is in none of the lists.
-    assert {one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS)} - NAMED == {"cae"}
+    # Others have seen these on a charger, or they are in go-e's oldest documentation.
+    assert {one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS)} - NAMED == {
+        "cae", "hws", "wen", "wan", "wak"}
 
 
 def test_what_most_owners_use() -> None:
@@ -59,8 +60,8 @@ def test_what_is_for_the_electrician_says_so() -> None:
     assert {one.key for one in ALL if one.installer} == {
         "nmo", "gmtr", "rmaf", "rmav", "rmif", "rmiv", "rsre", "rsrr", "ufa", "ufe", "ufm", "ufs",
         "uve", "uvs", "uvt", "pgr", "pdi"}
-    # What a charger would lock us out with, or never takes.
-    assert {one.key for one in (*ALL, *ACTIONS)}.isdisjoint({"hsa", "wifis", "delw", "fsp"})
+    # The networks are set apart, and the last only shows a state.
+    assert {one.key for one in (*ALL, *ACTIONS)}.isdisjoint({"wifis", "delw", "fsp"})
 
 
 def test_the_ground_check_is_on_when_the_charger_calls_norway_mode_off() -> None:
@@ -72,7 +73,7 @@ def test_the_ground_check_is_on_when_the_charger_calls_norway_mode_off() -> None
 def test_what_is_private_is_not_among_what_is_shown() -> None:
     assert all(one.private for one in PRIVATE_TEXTS)
     # The charger's and the cards' names, and what a tariff says, are the owner's own to show.
-    assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt"}
+    assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt", "wan"}
     assert {one.key for one in DETAILS if one.key in PRIVATE} == {"cards"}
 
 

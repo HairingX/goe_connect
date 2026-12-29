@@ -97,6 +97,9 @@ go-eCharger-API-v2.
   (stated). `key` is read back as whether there is a password. Not tried here.
 - The number of a card is set as `rfid` in `cards`, or as `c0i` (stated). It is read back as whether
   there is one. Not tried here.
+- `hws`, `wen`, `wan` and `wak` (this API over Wi-Fi, Wi-Fi itself, and the hotspot's name and password)
+  are in go-e's oldest documentation, and `hsa`, a login on this API, in all. A V5 gives none of them.
+  They are settings for the chargers that do. This library cannot log in.
 - `cmse` is called read-only in go-e's lists, which also say what setting it does; another integration
   sets it.
 
@@ -104,9 +107,8 @@ go-eCharger-API-v2.
 
 | Values | Why |
 |---|---|
-| `hsa` | It asks for a login on this API, which the library does not have. A V5 does not give it, and marq24's integration has taken it out again. |
-| `awpl`, `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc`, `ocppsc` | A price list and certificates do not fit in a request. A price list can be sent over MQTT. |
-| `wan`, `wak`, `wen`, `hws` | The hotspot and whether Wi-Fi is on. They are in go-e's older documentation only, and a V5 does not give them. |
+| `awpl` | A price list for a day is about ten times longer than a request has room for (stated, #152), and go-e has not described its new form (`v2`, an object). |
+| `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc`, `ocppsc` | Certificates do not fit in a request either. |
 | `pco`, `gsa`, `rsa`, `ocppti`, `ocppfai` | The charger, its controller or the factory writes them for itself. |
 | `smd` | Nobody has said what form it takes (discussion 290). |
 | `fsp` | It only shows a state. |
