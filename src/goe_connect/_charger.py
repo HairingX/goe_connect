@@ -10,7 +10,7 @@ from time import monotonic
 from typing import cast
 
 from ._cars import KEY as CAR_KEY
-from ._cars import Car, car, with_it
+from ._cars import CARS, Car, car, with_it
 from ._client import (
     CannotConnectError,
     GoeClient,
@@ -167,14 +167,17 @@ class Charger:
         return rules(await self._client.read((RULES, EVERY_CHARGER)))
 
     async def set_car(self, wanted: Car) -> None:
-        """Choose the car, and set what it needs: its lowest current, and how it is paused.
+        """Choose a car of `CARS`, and set what it needs: its lowest current, and how it is paused.
 
         Raises:
-            NotPossibleError: this charger does not know cars, or may not go as low as the car's
-                lowest current. Nothing was sent.
+            NotPossibleError: the car is not one of `CARS`, whose names go-e's app knows; this
+                charger does not know cars, or may not go as low as the car's lowest current.
+                Nothing was sent.
             RefusedError: the charger said no to some of it, and may have taken the rest.
             NotTakenError: it said yes, and some seconds later still has other values.
         """
+        if wanted not in CARS:
+            raise NotPossibleError("car", "no_choice")
         async with self._setting:
             raw = await self._client.read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
             if CAR_KEY not in raw:

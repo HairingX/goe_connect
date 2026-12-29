@@ -70,7 +70,7 @@ def _texts(value: object) -> Iterator[str]:
 
 
 OWN = "ct"
-"""The car: a name of go-e's list, or one its owner gave it."""
+"""The car: a name of go-e's list, or one another program gave it."""
 
 
 def _own(raw: Mapping[str, object]) -> tuple[str, ...]:

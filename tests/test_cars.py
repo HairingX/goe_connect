@@ -1,10 +1,12 @@
 """Choosing the car."""
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
 from goe_connect import (
     CARS,
+    Car,
     Charger,
     GoeClient,
     NotPossibleError,
@@ -86,6 +88,18 @@ async def test_the_car_shows_in_the_next_reading(
     await one.update()
     await one.set_car(CAR["ford_explorer"])
     assert car((await one.update()).values) == CAR["ford_explorer"]
+
+
+@pytest.mark.parametrize("other", [
+    Car(name="mine", own="Enyaq 2027"), replace(CAR["skoda_enyaq"], own="Enyaq 2027"),
+    replace(CAR["skoda_enyaq"], pause=60)])
+async def test_only_a_car_of_the_list_is_given_to_the_charger(
+        client: GoeClient, charger: SimulatedCharger, other: Car) -> None:
+    """go-e's app stops working on a charger whose car has a name the app does not know."""
+    with pytest.raises(NotPossibleError) as raised:
+        await Charger(client).set_car(other)
+    assert raised.value.reason == "no_choice"
+    assert charger.was_set == []
 
 
 async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_give(
