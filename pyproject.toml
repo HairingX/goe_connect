@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "goe_connect"
 dynamic = ["version"]
-description = "Async library for go-e EV chargers: what the charger is doing, when it means to charge and every value it has - over its local HTTP API."
+description = "Async library for go-e EV chargers: what the charger is doing, when it means to charge and every value it has - over its local HTTP API and its local websocket."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -33,6 +33,8 @@ classifiers = [
 requires-python = ">=3.14"
 dependencies = [
     "aiohttp>=3.10",
+    # The newer chargers hash their websocket's password with it.
+    "bcrypt>=4.0",
 ]
 
 [project.urls]

@@ -1,7 +1,7 @@
 # Conventions for this repository
 
-An async client for go-e EV chargers, over their local HTTP API. The Home Assistant integration
-`ha_goe_connect` is built on it.
+An async client for go-e EV chargers, over their local HTTP API and their local websocket. The
+Home Assistant integration `ha_goe_connect` is built on it.
 
 ## This library
 
@@ -17,6 +17,11 @@ An async client for go-e EV chargers, over their local HTTP API. The Home Assist
 - A reading's state, status and plan are one answer from the charger. Nothing from an earlier answer
   is ever mixed into them: an old meter reading shown as new makes Home Assistant count the whole
   meter again. The settings and details can be half a minute older, never more.
+- Over the websocket (`_live.py`) the values are the charger's own, as it sends each change. They
+  are thrown away the moment the connection is lost or goes silent, before anything else is done:
+  a value is never older than its connection. go-e does not document the websocket, so each thing
+  the code leans on is one that two other projects found independently; `docs/protocol.md` names
+  what one alone reports and what still has to be measured on a real charger.
 - What others report counts as known when go-e says so, when two saw it independently, or when it
   was measured here. Else it is in `docs/protocol.md` as reported, and the code does not lean on it.
 - A value that is missing or of the wrong kind is None, never 0 and never guessed.
@@ -27,7 +32,8 @@ An async client for go-e EV chargers, over their local HTTP API. The Home Assist
 - `example.json` is a real charger's answer with the private values replaced.
 - The live tests (`tests/test_live_*.py`) only read: they never call `/api/set`.
 - Every branch of the package is covered too, not only every line (`branch = true`).
-- aiohttp is the only runtime dependency, and nothing is imported from Home Assistant.
+- aiohttp and bcrypt are the only runtime dependencies, and nothing is imported from Home
+  Assistant. bcrypt is there for the websocket's password on the newer chargers.
 - The integration `HairingX/ha_goe_connect` is developed together with this library on a branch of
   the same name in each repository: its CI then tests with this library's branch.
 

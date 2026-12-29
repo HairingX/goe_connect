@@ -1,7 +1,8 @@
 # goe_connect
 
-An async Python library for go-e EV chargers, over the charger's local HTTP API. It says what the
-charger is doing, when it means to charge, and every value it has, and it sets the charger.
+An async Python library for go-e EV chargers, over the charger's local HTTP API and its local
+websocket. It says what the charger is doing, when it means to charge, and every value it has, the
+moment it changes, and it sets the charger.
 
 It is what the Home Assistant integration
 [go-e Connect](https://github.com/HairingX/ha_goe_connect) is built on.
@@ -15,7 +16,10 @@ It is what the Home Assistant integration
 | HOME+ and HOMEfix (V3) | no |
 | CORE and PRO | no |
 
-The local HTTP API is off until it is switched on in go-e's app.
+The local HTTP API is off until it is switched on in go-e's app. The websocket is tested on the
+simulated charger only: go-e does not document it, and
+[what is known of it](https://github.com/HairingX/goe_connect/blob/main/docs/protocol.md) comes from
+other projects.
 
 ## Use
 
@@ -47,6 +51,40 @@ charger itself does not.
 - `Reading.plan` is the charger's own plan in the ready-by mode, Daily Trip in go-e's app: the
   hours it has chosen, how long it means to charge, and the deadline.
 - A value the charger did not give is `None`. Nothing from an earlier reading is filled in.
+
+## Following the charger
+
+Asked over HTTP, a charger is as new as the last question. Over its websocket it sends every value
+once and then each change, about once a second:
+
+```python
+from goe_connect import Charger, GoeClient, LiveClient
+
+
+async def follow(session: aiohttp.ClientSession) -> None:
+    live = LiveClient(session, "192.0.2.10", "the charger's password")
+    charger = Charger(GoeClient(session, "192.0.2.10"), live=live)
+    await live.start()
+
+    def changed() -> None:
+        print("something changed, live" if charger.live else "the connection is lost")
+
+    charger.listen(changed)
+    reading = await charger.update()   # from what the charger sent; it is not asked
+    ...
+    await live.stop()
+```
+
+- The password is the charger's own, the one that is set in go-e's app. A charger without one is
+  followed without.
+- `start()` returns when every value is there, or raises: `CannotConnectError`, `WrongPasswordError`,
+  or `ResponseError` for a charger that connects and does not send its values.
+- A connection that is lost, or silent for 15 seconds, is made again by itself. Its values are
+  thrown away at once: `update()` then asks over HTTP, as without a `LiveClient`, and with a
+  `LiveClient` alone it raises `CannotConnectError`. Nothing old is ever given as new.
+- A password that is no longer taken ends the following; `update()` and `set()` go on over HTTP.
+- With a `GoeClient` the charger is set over HTTP, and the change is seen on the websocket. With a
+  `LiveClient` alone, as for a charger without the HTTP API, it is set over the websocket.
 
 ## Setting the charger
 
@@ -94,7 +132,8 @@ A charger has more values than are understood here. `Charger.read_everything()` 
 
 ## Tests
 
-`goe_connect.testing` has a simulated charger that answers as a real one was measured to.
+`goe_connect.testing` has a simulated charger that answers over HTTP as a real one was measured to,
+and speaks the websocket as it is reported to.
 
 ```bash
 pip install -e . -r requirements-test.txt
