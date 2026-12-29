@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ from ._firmware import KEY as FIRMWARE_KEY
 from ._firmware import number, offered
 from ._plan import ChargingPlan
 from ._rules import MOST_RULES, Rule, rules
-from ._settings import ACTIONS, ALL, RULES, Action, NotPossibleError, Setting
+from ._settings import ACTIONS, ALL, RULES, Action, NotPossibleError, Setting, only
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
 
@@ -36,6 +37,8 @@ MORE_EVERY = 30.0
 
 EVERY_CHARGER = "rbt"
 """Asked for along with what a charger can lack, as an answer without any value is an error."""
+
+NETWORKS = "wifis"
 
 TAKES = 5.0
 """Seconds a charger gets to show that it has taken a setting."""
@@ -136,6 +139,12 @@ class Charger:
             if setting.needs:
                 raw = await self._client.read((*setting.needs, EVERY_CHARGER))
             there, wanted = setting.on(raw), setting.write(value, raw)
+            if setting.silences and not value:
+                # It can stop answering before it has said yes.
+                with suppress(CannotConnectError):
+                    await self._write(there.key, wanted)
+                await self._silent(setting.name)
+                return
             await self._write(there.key, wanted)
             await self._taken(there.key, lambda now: setting.same(value, there.read(now)),
                               setting.name)
@@ -143,6 +152,79 @@ class Charger:
     async def read_rules(self) -> tuple[Rule | None, ...] | None:
         """The rules of the scheduler of firmware 60 as they are now; None without the scheduler."""
         return rules(await self._client.read((RULES, EVERY_CHARGER)))
+
+    async def _silent(self, what: str) -> None:
+        """Wait until the charger no longer answers with its values."""
+        until = self._clock() + TAKES
+        while True:
+            try:
+                await self._client.read((EVERY_CHARGER,))
+            except (CannotConnectError, ResponseError):
+                return
+            if self._clock() >= until:
+                raise NotTakenError(what)
+            await asyncio.sleep(LOOK_AGAIN)
+
+    async def read_networks(self) -> tuple[str, ...]:
+        """The name of the Wi-Fi network in each of the charger's places, empty for none."""
+        found = (await self._client.read((NETWORKS, EVERY_CHARGER))).get(NETWORKS)
+        places = cast(list[object], found) if isinstance(found, list) else []
+        names = [cast(Mapping[str, object], place).get("ssid") if isinstance(place, dict) else None
+                 for place in places]
+        return tuple(name if isinstance(name, str) else "" for name in names)
+
+    async def set_network(self, place: int, name: str, password: str = "") -> None:
+        """Let the charger use a Wi-Fi network, or forget the one in a place.
+
+        A charger that loses its network can only be reached at the charger itself, by its hotspot.
+
+        Args:
+            place: which of the places, from 1.
+            name: the network's name; empty to forget it.
+
+        Raises:
+            NotPossibleError: there is no such place, or the two are too long. Nothing was sent.
+            RefusedError: the charger said no.
+            NotTakenError: it said yes, and some seconds later has another name there.
+            CannotConnectError: it no longer answers. It may be changing to the new network.
+        """
+        async with self._setting:
+            places = len(await self.read_networks())
+            if not 1 <= place <= places:
+                raise NotPossibleError("network", "out_of_range", low=1, high=places)
+            if name:
+                await self._write(NETWORKS, only(place - 1, {"ssid": name, "key": password}))
+            else:
+                await self._write("delw", place - 1)
+            until = self._clock() + TAKES
+            while (await self.read_networks())[place - 1] != name:
+                if self._clock() >= until:
+                    raise NotTakenError("network")
+                await asyncio.sleep(LOOK_AGAIN)
+
+    async def set_card_number(self, card: int, number: str) -> None:
+        """Give a card its number, for a card that is not there to be learned.
+
+        Args:
+            card: which of the charger's cards, from 1.
+            number: the number the card gives when it is read.
+
+        Raises:
+            NotPossibleError: there is no such card, or it is no number. Nothing was sent.
+            RefusedError: the charger said no.
+        """
+        if not re.fullmatch(r"[0-9A-Fa-f]{4,32}", number):
+            raise NotPossibleError("card", "wrong_form")
+        async with self._setting:
+            single = f"c{card - 1}i"
+            raw = await self._client.read(("cards", single, EVERY_CHARGER))
+            cards = raw.get("cards")
+            if isinstance(cards, list) and 1 <= card <= len(cast(list[object], cards)):
+                await self._write("cards", only(card - 1, {"rfid": number}))
+            elif raw.get(single) is not None:
+                await self._write(single, number)
+            else:
+                raise NotPossibleError("card", "not_there")
 
     async def set_rule(self, number: int, rule: Rule | None) -> None:
         """Set one rule of the scheduler of firmware 60, or take it away.

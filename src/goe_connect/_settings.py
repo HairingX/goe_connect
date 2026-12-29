@@ -81,6 +81,10 @@ class Setting[T]:
     """Whether it can hold a password or give access, so that it must not be shown or kept."""
     either: Setting[T] | None = None
     """Where a charger without this value has it instead."""
+    installer: bool = False
+    """Whether it is for the electrician only: it protects lives, or the rules of the grid set it."""
+    silences: bool = False
+    """Whether the charger no longer answers here when it is set to off."""
     overruled_by: str | None = None
     """A value that makes this one count for nothing while it holds something."""
 
@@ -468,6 +472,25 @@ def _powers() -> tuple[NumberSetting, ...]:
         ))
 
 
+def _grid() -> tuple[NumberSetting, ...]:
+    """What the rules of the grid decide."""
+    volt = {"reconnection_highest_voltage": "rmav", "reconnection_lowest_voltage": "rmiv",
+            "under_voltage_threshold": "uvt"}
+    hertz = {"reconnection_highest_frequency": "rmaf", "reconnection_lowest_frequency": "rmif",
+             "under_frequency_start": "ufa", "under_frequency_stop": "ufs"}
+    return (
+        *(NumberSetting(name=name, key=key, low=100, high=300, step=0.1, unit="V", whole=False,
+                        installer=True) for name, key in volt.items()),
+        *(NumberSetting(name=name, key=key, low=45, high=65, step=0.01, unit="Hz", whole=False,
+                        installer=True) for name, key in hertz.items()),
+        NumberSetting(name="reconnection_time", key="gmtr", low=0, high=3600, unit="s", installer=True),
+        NumberSetting(name="under_voltage_time", key="uvs", low=0, high=60_000, unit="ms",
+                      installer=True),
+        NumberSetting(name="slow_start_rate", key="rsrr", low=0, high=100, step=0.01, unit="%/s",
+                      whole=False, installer=True),
+    )
+
+
 NUMBERS: tuple[NumberSetting, ...] = (
     NumberSetting(name="energy_to_charge", key="ate", low=0, high=200, step=0.1, unit="kWh",
                   scale=1000, whole=False, everyday=True),
@@ -481,7 +504,7 @@ NUMBERS: tuple[NumberSetting, ...] = (
     NumberSetting(name="load_balancing_priority", key="lop", low=0, high=99),
     NumberSetting(name="price_area", key="awc", low=0, high=65_535),
     NumberSetting(name="modbus_port", key="msp", low=1, high=65_535),
-    *_currents(), *_lengths(), *_powers(),
+    *_currents(), *_lengths(), *_powers(), *_grid(),
 )
 
 SWITCHES: tuple[SwitchSetting, ...] = (
@@ -502,8 +525,13 @@ SWITCHES: tuple[SwitchSetting, ...] = (
         "ocpp_rotate_phases": "ocppr", "ocpp_local_list": "ocppla",
         "ocpp_authorize_offline": "ocpplo", "ocpp_unknown_offline": "ocppao",
         "ocpp_same_card_stops": "orsch", "ocpp_stop_at_restart": "osr", "ocpp_remote_log": "ocpprl",
-        "old_http_api": "hla",
+        "old_http_api": "hla", "cloud_api": "cae", "controller_search": "cmse",
     }.items()),
+    SwitchSetting(name="local_api", key="hai", silences=True),
+    SwitchSetting(name="ground_check", key="nmo", inverted=True, installer=True),
+    *(SwitchSetting(name=name, key=key, installer=True) for name, key in {
+        "under_frequency_control": "ufe", "under_voltage_control": "uve", "slow_start": "rsre",
+        "grid_protected": "pgr", "input_protected": "pdi"}.items()),
 )
 
 LOCK_WHEN = {"always_locked": 0, "locked_with_car": 1, "locked_while_charging": 2,
@@ -534,6 +562,8 @@ CHOICES: tuple[ChoiceSetting, ...] = (
         "none": 0, "european": 1, "us": 2, "australian": 3}),
     ChoiceSetting(name="ocpp_meter_values", key="ocppcm", choices={
         "with_transaction": 0, "while_charging": 1}),
+    ChoiceSetting(name="under_frequency_mode", key="ufm", choices={"nominal": 0, "actual": 1},
+                  installer=True),
     ChoiceSetting(name="iso_15118", key="iso2en", choices={"off": 0, "optional": 1, "forced": 2}),
     OrderSetting(name="phase_order", key="map", choices={
         "_".join(order): 0 for order in permutations("123")}),

@@ -169,7 +169,7 @@ DETAILS: tuple[Detail, ...] = (
     Detail(name="failsafe", key="fse", kind=Kind.YES_NO),
     *_numbers("A", failsafe_current="fsi"),
     *_numbers(None, failsafe_countdown="fsc"),
-    # Set by the electrician, by the rules of the grid. They are shown and never changed.
+    # For the electrician: also settings, which not everyone is shown.
     Detail(name="ground_check_off", key="nmo", kind=Kind.YES_NO),
     Detail(name="under_frequency_mode", key="ufm", kind=Kind.CHOICE, choices=(
         ("nominal", 0), ("actual", 1))),

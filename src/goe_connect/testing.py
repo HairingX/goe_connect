@@ -28,7 +28,7 @@ LONGEST_QUERY = 456
 LONGEST_VALUE = 255
 """Characters of one value, as it is written in the address. 241 were seen to work, and 260 not."""
 
-NOT_KEPT = {"del", "ids", "lrn", "oct", "rst"}
+NOT_KEPT = {"del", "delw", "ids", "lrn", "oct", "rst"}
 """What is told to a charger and is no value of its own."""
 
 
@@ -51,6 +51,8 @@ class SimulatedCharger:
         """Values it refuses to have set, and what it says then."""
         self.ignores: set[str] = set()
         """Values it says yes to having set, and does not change."""
+        self.was_silenced = False
+        """Whether its local API was switched off, so that it answers nothing any more."""
         app = web.Application()
         app.router.add_get("/api/status", self._status)
         app.router.add_get("/api/set", self._set)
@@ -75,6 +77,8 @@ class SimulatedCharger:
         await self._server.close()
 
     async def _set(self, request: web.Request) -> web.Response:
+        if self.was_silenced:
+            return web.Response(status=404, text="Not found")
         if len(request.rel_url.raw_query_string) > LONGEST_QUERY:
             return web.Response(status=414, text="URI too long")
         if self.answer is not None:
@@ -88,6 +92,10 @@ class SimulatedCharger:
             value: object = json.loads(unquote(written))
             self.was_set.append((key, value))
             said[key] = self.refuses.get(key, True)
+            if (key, value) == ("hai", False) and key not in self.ignores:
+                self.was_silenced = True
+            if key == "delw" and key not in self.ignores:
+                cast(list[dict[str, object]], self.values["wifis"])[cast(int, value)]["ssid"] = ""
             if said[key] is True and key not in self.ignores | NOT_KEPT:
                 self.values[key] = self._kept(key, value)
         # It answers 500 when it refuses one of them, with what it says of each.
@@ -95,8 +103,9 @@ class SimulatedCharger:
         return web.json_response(said, status=200 if taken else 500)
 
     def _kept(self, key: str, value: object) -> object:
-        """What the charger has after it was set: of its cards only what was sent is changed."""
-        if key != "cards":
+        """What the charger has after it was set: of its cards and networks only what was sent is
+        changed."""
+        if key not in ("cards", "wifis"):
             return value
         cards = cast(list[dict[str, object]], self.values[key])
         changes = cast(list[dict[str, object]], value)
@@ -104,6 +113,8 @@ class SimulatedCharger:
         return [card | change for card, change in zip_longest(cards, changes, fillvalue=nothing)]
 
     async def _status(self, request: web.Request) -> web.Response:
+        if self.was_silenced:
+            return web.Response(status=404, text="Not found")
         if len(request.rel_url.raw_query_string) > LONGEST_QUERY:
             return web.Response(status=414, text="URI too long")
         wanted = request.query.get("filter")

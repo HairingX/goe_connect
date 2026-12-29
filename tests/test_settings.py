@@ -39,12 +39,14 @@ DETAIL = {one.name: one for one in DETAILS}
 
 
 def test_every_name_is_used_once() -> None:
-    names = Counter(one.name for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS))
-    assert [name for name, times in names.items() if times > 1] == []
+    for table in ((*ALL, *PRIVATE_TEXTS, *ACTIONS), DETAILS):
+        names = Counter(one.name for one in table)
+        assert [name for name, times in names.items() if times > 1] == []
 
 
 def test_go_e_names_every_value_that_is_used() -> None:
-    assert [one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS) if one.key not in NAMED] == []
+    # A charger was seen to have the cloud's switch, which is in none of the lists.
+    assert {one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS)} - NAMED == {"cae"}
 
 
 def test_what_most_owners_use() -> None:
@@ -53,13 +55,18 @@ def test_what_most_owners_use() -> None:
         "cheap_top_up", "mode", "force", "phases", "cable_lock", "ready_by"}
 
 
-def test_what_the_electrician_sets_can_only_be_read() -> None:
-    settable = {one.key for one in (*ALL, *ACTIONS)}
-    assert settable.isdisjoint({
+def test_what_is_for_the_electrician_says_so() -> None:
+    assert {one.key for one in ALL if one.installer} == {
         "nmo", "gmtr", "rmaf", "rmav", "rmif", "rmiv", "rsre", "rsrr", "ufa", "ufe", "ufm", "ufs",
-        "uve", "uvs", "uvt", "pgr", "pdi", "fsp"})
-    # What would lose the connection.
-    assert settable.isdisjoint({"hai", "hsa", "wifis", "delw"})
+        "uve", "uvs", "uvt", "pgr", "pdi"}
+    # What a charger would lock us out with, or never takes.
+    assert {one.key for one in (*ALL, *ACTIONS)}.isdisjoint({"hsa", "wifis", "delw", "fsp"})
+
+
+def test_the_ground_check_is_on_when_the_charger_calls_norway_mode_off() -> None:
+    check = SWITCH["ground_check"]
+    assert check.read({"nmo": False}) is True
+    assert check.write(False, {}) is True
 
 
 def test_what_is_private_is_not_among_what_is_shown() -> None:
@@ -79,7 +86,9 @@ def test_what_the_charger_has_is_understood_and_written_back_the_same(setting: S
     assert value is not None
     written = {setting.key: setting.write(value, raw)}
     assert setting.read(written) == value
-    if not setting.dated and not setting.sparse and setting.key != "loty":
+    # Some numbers have more digits than a charger keeps.
+    exact = not isinstance(raw[setting.key], float)
+    if exact and not setting.dated and not setting.sparse and setting.key != "loty":
         assert _plain(written[setting.key]) == _plain(raw[setting.key])
 
 
