@@ -1,0 +1,749 @@
+"""Following a charger over its websocket, on the simulated charger."""
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+from collections.abc import Callable, Mapping
+
+import aiohttp
+import bcrypt
+import pytest
+
+from goe_connect import (
+    NUMBERS,
+    SWITCHES,
+    CannotConnectError,
+    Charger,
+    ChargingStatus,
+    GoeClient,
+    LiveClient,
+    RefusedError,
+    ResponseError,
+    WrongPasswordError,
+)
+from goe_connect import _charger as charger_module
+from goe_connect import _live as module
+from goe_connect.testing import SimulatedCharger
+
+CURRENT = next(one for one in NUMBERS if one.name == "charging_current")
+LOCAL_API = next(one for one in SWITCHES if one.name == "local_api")
+
+PASSWORD, SERIAL = "correct horse", "123456"
+
+# What the code of two other projects gives for PASSWORD and SERIAL, worked out once by running
+# ha-goecharger-api2's own functions; wattpilot-api describes the same steps.
+PBKDF2_HASHED = "433E5ZOdr8oUEqA3vPHLqPH3oBixlvTr"
+BCRYPT_HASHED = "ubGAuZifzsw/rhzkmdPyEqujfF88ace"
+BCRYPT_SALTS = {"123456": "..............CA.uOD/e", "00012345": ".............../.eKC/O",
+                "9": "....................AO"}
+
+
+class Heard:
+    """Counts what a listener is told, and lets a test wait for the next time."""
+
+    def __init__(self) -> None:
+        self.times = 0
+        self._told = asyncio.Event()
+
+    def __call__(self) -> None:
+        self.times += 1
+        self._told.set()
+
+    async def more(self, than: int = 0) -> None:
+        """Wait until it was told more than `than` times."""
+        async with asyncio.timeout(5):
+            while self.times <= than:
+                self._told.clear()
+                await self._told.wait()
+
+
+async def until(done: Callable[[], bool]) -> None:
+    """Wait for what no listener is told of."""
+    async with asyncio.timeout(5):
+        while not done():
+            await asyncio.sleep(0.001)
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "FIRST_PAUSE", 0.01)
+    monkeypatch.setattr(module, "LONGEST_PAUSE", 0.04)
+    monkeypatch.setattr(charger_module, "LOOK_AGAIN", 0.001)
+    monkeypatch.setattr(charger_module, "TAKES", 2.0)
+
+
+# The password
+
+
+def test_the_password_is_hashed_as_others_hash_it_with_pbkdf2() -> None:
+    assert module.hashed_password("pbkdf2", PASSWORD, SERIAL) == PBKDF2_HASHED
+
+
+def test_the_password_is_hashed_as_others_hash_it_with_bcrypt() -> None:
+    assert module.hashed_password("bcrypt", PASSWORD, SERIAL) == BCRYPT_HASHED
+
+
+@pytest.mark.parametrize(("serial", "salt"), BCRYPT_SALTS.items())
+def test_the_serial_number_salts_the_bcrypt_hash_digit_by_digit(serial: str, salt: str) -> None:
+    whole = f"$2a$08${salt}".encode()
+    digest = hashlib.sha256(PASSWORD.encode()).hexdigest().encode()
+    assert module.hashed_password("bcrypt", PASSWORD, serial) == (
+        bcrypt.hashpw(digest, whole)[len(whole):].decode())
+
+
+@pytest.mark.parametrize("serial", ["12a456", "", "12345678901234567", "١٢٣"])
+def test_a_serial_number_that_is_no_number_cannot_salt_the_bcrypt_hash(serial: str) -> None:
+    with pytest.raises(ResponseError):
+        module.hashed_password("bcrypt", PASSWORD, serial)
+
+
+def test_the_login_is_two_hashes_over_the_tokens_and_the_hashed_password() -> None:
+    first = hashlib.sha256(b"one" + b"secret").hexdigest()
+    assert module.login_hash("one", "two", "three", "secret") == (
+        hashlib.sha256(("three" + "two" + first).encode()).hexdigest())
+
+
+def test_a_message_is_signed_with_the_hashed_password() -> None:
+    assert module.signature("secret", '{"a":1}') == (
+        hmac.new(b"secret", b'{"a":1}', hashlib.sha256).hexdigest())
+
+
+@pytest.mark.parametrize(("named", "device", "kind"), [
+    ("pbkdf2", "go-eCharger_Phoenix", "pbkdf2"),
+    ("BCRYPT", "go-eCharger_V5", "bcrypt"),
+    (None, "go-eCharger_V5", "pbkdf2"),
+    ("", "go-eCharger_V4", "pbkdf2"),
+    (None, "wattpilot", "pbkdf2"),
+    (None, "go-eCharger_Phoenix", "bcrypt"),
+    (None, "go-eCharger_CORE", "bcrypt"),
+    (None, "go-eCharger PRO", "bcrypt"),
+    (None, "wattpilot_flex", "bcrypt"),
+    (7, "go-eCharger_V5", "pbkdf2"),
+])
+def test_the_kind_of_hash_is_what_the_charger_names_or_else_follows_its_kind(
+    named: object, device: str, kind: str
+) -> None:
+    assert module.hash_kind(named, device) == kind
+
+
+def test_a_kind_of_hash_that_is_not_known_is_an_error() -> None:
+    with pytest.raises(ResponseError):
+        module.hash_kind("scrypt", "go-eCharger_V5")
+
+
+# Connecting
+
+
+async def test_every_value_is_there_once_it_has_started(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    assert not follower.ready
+    await follower.start()
+    assert follower.ready
+    assert await follower.read() == charger.values
+    assert follower.host == charger.host
+
+
+@pytest.mark.parametrize("host", ["192.0.2.5", " http://192.0.2.5/ ", "ws://192.0.2.5"])
+async def test_the_address_is_taken_as_it_is_written(
+    session: aiohttp.ClientSession, host: str
+) -> None:
+    following = LiveClient(session, host)
+    assert following.host == Charger(live=following).host == "192.0.2.5"
+
+
+async def test_only_the_named_values_are_given_and_those_it_lacks_are_left_out(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    await follower.start()
+    assert await follower.read(["car", "wh", "not_there"]) == {"car": 4, "wh": charger.values["wh"]}
+    with pytest.raises(ResponseError):
+        await follower.read(["not_there"])
+
+
+async def test_what_is_read_is_a_copy(follower: LiveClient, charger: SimulatedCharger) -> None:
+    await follower.start()
+    read = await follower.read()
+    await charger.push({"amp": 7})
+    await until(lambda: follower._values["amp"] == 7)
+    assert read["amp"] != 7
+
+
+async def test_values_that_come_in_parts_are_complete_before_it_is_ready(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.parts = 6
+    await follower.start()
+    assert await follower.read() == charger.values
+
+
+async def test_a_charger_that_never_sends_the_last_part_is_an_error(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    charger.opens_with = [
+        json.dumps({"type": "hello", "serial": SERIAL}),
+        json.dumps({"type": "fullStatus", "partial": True, "status": {"car": 1}}),
+        "no json", b"\xff\xfe"]
+    following = LiveClient(session, charger.host, timeout=0.1)
+    with pytest.raises(ResponseError, match="2 frames"):
+        await following.start()
+    assert not following.ready
+    assert following._task is None
+    with pytest.raises(CannotConnectError):
+        await following.read()
+
+
+async def test_a_charger_off_the_network_cannot_be_reached(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    await charger.stop()
+    with pytest.raises(CannotConnectError):
+        await follower.start()
+    assert follower._task is None
+
+
+async def test_a_charger_that_does_not_answer_in_time_cannot_be_reached(
+    session: aiohttp.ClientSession
+) -> None:
+    async def silent(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await gone.wait()
+        writer.close()
+
+    gone = asyncio.Event()
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        with pytest.raises(CannotConnectError, match="no answer"):
+            await LiveClient(session, f"127.0.0.1:{port}", timeout=0.05).start()
+    finally:
+        gone.set()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_starting_twice_connects_once(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    await follower.start()
+    await follower.start()
+    assert charger.connections == 1
+
+
+async def test_stopping_throws_the_values_away(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    follower.listen(heard)
+    await follower.start()
+    await follower.stop()
+    assert not follower.ready
+    assert heard.times == 2
+    with pytest.raises(CannotConnectError):
+        await follower.read()
+    await follower.stop()
+
+
+async def test_stopping_while_it_starts_ends_the_start(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.opens_with = []
+    starting = asyncio.create_task(follower.start())
+    await until(lambda: charger.connections == 1)
+    await follower.stop()
+    with pytest.raises(CannotConnectError):
+        await starting
+
+
+# The password, on the connection
+
+
+@pytest.mark.parametrize(("names", "device"), [
+    ("pbkdf2", "go-eCharger_V5"), ("bcrypt", "go-eCharger_V5"), (None, "go-eCharger_Phoenix")])
+async def test_it_logs_in_with_the_password(
+    session: aiohttp.ClientSession, charger: SimulatedCharger, names: str | None, device: str
+) -> None:
+    charger.password, charger.names_hash, charger.device_type = PASSWORD, names, device
+    following = LiveClient(session, charger.host, PASSWORD, timeout=5.0)
+    try:
+        await following.start()
+        assert await following.read(["car"]) == {"car": 4}
+    finally:
+        await following.stop()
+
+
+async def test_a_wrong_password_is_not_taken(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    charger.password = PASSWORD
+    following = LiveClient(session, charger.host, "another", timeout=5.0)
+    with pytest.raises(WrongPasswordError):
+        await following.start()
+    assert following._task is None
+    with pytest.raises(WrongPasswordError):
+        await following.read()
+    with pytest.raises(WrongPasswordError):
+        await following.write({"amp": 6})
+
+
+async def test_a_charger_that_asks_for_a_password_is_not_followed_without_one(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.password = PASSWORD
+    with pytest.raises(WrongPasswordError):
+        await follower.start()
+
+
+async def test_a_password_is_not_needed_by_a_charger_that_asks_for_none(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    following = LiveClient(session, charger.host, PASSWORD, timeout=2.0)
+    try:
+        await following.start()
+        assert following.ready
+    finally:
+        await following.stop()
+
+
+@pytest.mark.parametrize("hello", [
+    [], [{"type": "hello"}], [{"type": "hello", "serial": SERIAL}]])
+async def test_a_password_cannot_be_answered_without_the_serial_number_and_the_tokens(
+    session: aiohttp.ClientSession, charger: SimulatedCharger, hello: list[dict[str, object]]
+) -> None:
+    charger.opens_with = [json.dumps(one) for one in (*hello, {"type": "authRequired", "token1": "a"})]
+    with pytest.raises(ResponseError):
+        await LiveClient(session, charger.host, PASSWORD, timeout=2.0).start()
+
+
+async def test_a_password_that_is_no_longer_taken_ends_the_following(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    charger.password = PASSWORD
+    following, heard = LiveClient(session, charger.host, PASSWORD, timeout=5.0), Heard()
+    following.listen(heard)
+    try:
+        await following.start()
+        charger.password = "changed in the app"
+        await charger.drop()
+        await until(lambda: following._task is not None and following._task.done())
+        assert heard.times == 2
+        with pytest.raises(WrongPasswordError):
+            await following.read()
+        with pytest.raises(WrongPasswordError):
+            await following.start()
+        charger.password = PASSWORD
+        await following.start()
+        assert following.ready
+    finally:
+        await following.stop()
+
+
+# Changes
+
+
+async def test_a_change_is_there_at_once_and_is_told(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    remove = follower.listen(heard)
+    await follower.start()
+    assert heard.times == 1
+    await charger.push({"amp": 7, "car": 2})
+    await heard.more(than=1)
+    assert await follower.read(["amp", "car"]) == {"amp": 7, "car": 2}
+    remove()
+    remove()
+    await charger.push({"amp": 8})
+    await until(lambda: follower._values["amp"] == 8)
+    assert heard.times == 2
+
+
+async def test_a_message_without_a_new_value_is_not_told(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    follower.listen(heard)
+    await follower.start()
+    await charger.push({"amp": charger.values["amp"]})
+    await charger.send(json.dumps({"type": "deltaStatus"}))
+    await charger.send(json.dumps({"type": "somethingNew", "status": {"amp": 1}}))
+    await charger.send(json.dumps({"type": "response", "requestId": "99", "success": True}))
+    await charger.push({"new_value": 1})
+    await heard.more(than=1)
+    assert heard.times == 2
+    assert (await follower.read())["amp"] == charger.values["amp"]
+
+
+async def test_frames_that_cannot_be_read_are_counted_and_left_out(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    follower.listen(heard)
+    await follower.start()
+    for frame in ("no json", "[1, 2]", b"\xff\xfe", "NaN"):
+        await charger.send(frame)
+    await charger.send(json.dumps({"type": "deltaStatus", "status": {"amp": 9}}).encode())
+    await heard.more(than=1)
+    assert follower.not_understood == 4
+    assert (await follower.read())["amp"] == 9
+
+
+async def test_a_number_that_is_none_is_none(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    follower.listen(heard)
+    await follower.start()
+    await charger.send('{"type": "deltaStatus", "status": {"tma": [NaN, Infinity], "amp": 1e999}}')
+    await heard.more(than=1)
+    assert await follower.read(["tma", "amp"]) == {"tma": [None, None], "amp": None}
+
+
+async def test_a_listener_that_fails_does_not_stop_the_others(
+    follower: LiveClient, charger: SimulatedCharger, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fails() -> None:
+        raise RuntimeError("a listener's own fault")
+
+    heard = Heard()
+    follower.listen(fails)
+    follower.listen(heard)
+    await follower.start()
+    await charger.push({"amp": 7})
+    await heard.more(than=1)
+    assert follower.ready
+    assert "A listener of the charger failed" in caplog.text
+
+
+# Losing the connection
+
+
+async def test_a_lost_connection_throws_the_values_away_and_is_made_again(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    await follower.start()
+    follower.listen(heard)
+    charger.values["amp"] = 11
+    await charger.drop()
+    await heard.more()
+    await until(lambda: follower.ready)
+    assert charger.connections == 2
+    assert (await follower.read())["amp"] == 11
+
+
+async def test_nothing_is_read_while_the_connection_is_lost(
+    follower: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "FIRST_PAUSE", 60.0)
+    heard = Heard()
+    await follower.start()
+    follower.listen(heard)
+    await charger.drop()
+    await heard.more()
+    assert not follower.ready
+    with pytest.raises(CannotConnectError):
+        await follower.read(["car"])
+    with pytest.raises(CannotConnectError):
+        await follower.write({"amp": 6})
+
+
+async def test_a_charger_that_goes_silent_counts_as_lost(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    following, heard = LiveClient(session, charger.host, timeout=2.0, quiet=0.05), Heard()
+    try:
+        await following.start()
+        following.listen(heard)
+        await heard.more()
+        await until(lambda: charger.connections >= 2)
+    finally:
+        await following.stop()
+
+
+async def test_the_pause_grows_until_a_connection_has_the_values_again(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    following = LiveClient(session, charger.host, timeout=0.05)
+    try:
+        await following.start()
+        charger.opens_with = []
+        await charger.drop()
+        await until(lambda: following._pause == 0.04 and charger.connections >= 4)
+        assert not following.ready
+        charger.opens_with = None
+        await until(lambda: following.ready)
+        assert following._pause == 0.01
+    finally:
+        await following.stop()
+
+
+async def test_an_unexpected_fault_is_logged_and_the_connection_is_made_again(
+    follower: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    await follower.start()
+    merge = follower._merge
+
+    def faulty(status: object) -> None:
+        monkeypatch.setattr(follower, "_merge", merge)
+        raise RuntimeError("a fault of the library's own")
+
+    monkeypatch.setattr(follower, "_merge", faulty)
+    with caplog.at_level(logging.ERROR):
+        await charger.push({"amp": 7})
+        await until(lambda: charger.connections == 2 and follower.ready)
+    assert "ended unexpectedly" in caplog.text
+    assert (await follower.read())["amp"] == 7
+
+
+async def test_an_unexpected_fault_at_the_start_is_raised(
+    follower: LiveClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def faulty(status: object) -> None:
+        raise RuntimeError("a fault of the library's own")
+
+    monkeypatch.setattr(follower, "_merge", faulty)
+    with pytest.raises(RuntimeError):
+        await follower.start()
+    assert not follower.ready
+
+
+# Setting
+
+
+async def test_a_value_is_set_and_is_there(follower: LiveClient, charger: SimulatedCharger) -> None:
+    await follower.start()
+    await follower.write({"amp": 10, "fna": "Garage"})
+    assert charger.was_set == [("amp", 10), ("fna", "Garage")]
+    assert await follower.read(["amp", "fna"]) == {"amp": 10, "fna": "Garage"}
+
+
+async def test_a_refusal_names_what_was_refused_and_the_rest_is_set(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.refuses = {"amp": "value too high"}
+    await follower.start()
+    with pytest.raises(RefusedError, match="amp: value too high"):
+        await follower.write({"amp": 99, "fna": "Garage"})
+    assert (await follower.read())["fna"] == "Garage"
+    assert (await follower.read())["amp"] != 99
+
+
+async def test_a_charger_that_does_not_answer_a_value_in_time_is_an_error(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    charger.answers = ()
+    following = LiveClient(session, charger.host, timeout=0.2)
+    try:
+        await following.start()
+        with pytest.raises(CannotConnectError, match="no answer"):
+            await following.write({"amp": 10})
+        assert following._waiting == {}
+    finally:
+        await following.stop()
+
+
+async def test_a_value_that_waits_for_its_answer_fails_when_the_connection_is_lost(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.answers = ()
+    await follower.start()
+    setting = asyncio.create_task(follower.write({"amp": 10}))
+    await until(lambda: charger.was_set != [])
+    await charger.drop()
+    with pytest.raises(CannotConnectError, match="lost"):
+        await setting
+
+
+async def test_a_value_that_cannot_be_sent_is_an_error(
+    follower: LiveClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_text: str) -> None:
+        raise aiohttp.ClientConnectionResetError("gone")
+
+    await follower.start()
+    monkeypatch.setattr(follower._socket, "send_str", broken)
+    with pytest.raises(CannotConnectError):
+        await follower.write({"amp": 10})
+
+
+@pytest.fixture
+async def secured(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> LiveClient:
+    """A started client of a charger with a password; a test stops it."""
+    charger.password = PASSWORD
+    following = LiveClient(session, charger.host, PASSWORD, timeout=5.0)
+    await following.start()
+    return following
+
+
+@pytest.mark.parametrize("answers", [("value",), ("envelope", "value")])
+async def test_with_a_password_a_value_is_sent_signed(
+    secured: LiveClient, charger: SimulatedCharger, answers: tuple[str, ...]
+) -> None:
+    charger.answers = answers
+    try:
+        await secured.write({"amp": 10})
+        assert charger.was_set == [("amp", 10)]
+        assert (await secured.read())["amp"] == 10
+        charger.refuses = {"amp": "value too high"}
+        with pytest.raises(RefusedError, match="value too high"):
+            await secured.write({"amp": 99})
+    finally:
+        await secured.stop()
+
+
+async def test_a_yes_to_the_signed_message_alone_counts_after_a_while(
+    secured: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "AFTER_ENVELOPE", 0.01)
+    charger.answers = ("envelope",)
+    try:
+        await secured.write({"amp": 10})
+        assert charger.was_set == [("amp", 10)]
+    finally:
+        await secured.stop()
+
+
+async def test_a_signature_that_is_not_taken_is_a_refusal(
+    secured: LiveClient, charger: SimulatedCharger
+) -> None:
+    secured._hashed = "another"
+    try:
+        with pytest.raises(RefusedError, match="Wrong signature"):
+            await secured.write({"amp": 10})
+        assert charger.was_set == []
+    finally:
+        await secured.stop()
+
+
+async def test_a_yes_that_comes_after_the_wait_is_over_changes_nothing(
+    secured: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "AFTER_ENVELOPE", 0.1)
+    charger.answers = ("envelope",)
+    secured._timeout = 0.02
+    settled: list[bool] = []
+    settle = secured._settle
+
+    def seen(
+        answer: asyncio.Future[Mapping[str, object]], message: Mapping[str, object]
+    ) -> None:
+        settle(answer, message)
+        settled.append(answer.done())
+
+    monkeypatch.setattr(secured, "_settle", seen)
+    try:
+        with pytest.raises(CannotConnectError, match="no answer"):
+            await secured.write({"amp": 10})
+        await until(lambda: settled != [])
+        assert secured.ready
+    finally:
+        await secured.stop()
+
+
+# The charger, followed
+
+
+async def test_a_charger_needs_a_client() -> None:
+    with pytest.raises(ValueError):
+        Charger()
+
+
+async def test_a_followed_charger_is_read_without_asking_it(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client, live=follower)
+    assert not followed.live
+    await follower.start()
+    assert followed.live
+    reading = await followed.update()
+    assert charger.asked == []
+    assert reading.values == charger.values
+    await charger.push({"amp": 7})
+    await until(lambda: follower._values["amp"] == 7)
+    assert (await followed.update()).state.requested_current == 7
+    assert charger.asked == []
+    asked = await Charger(client).update()
+    assert isinstance(reading.status, ChargingStatus)
+    assert (reading.status, reading.plan) == (asked.status, asked.plan)
+
+
+async def test_a_change_is_heard_through_the_charger(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed, heard = Charger(live=follower), Heard()
+    remove = followed.listen(heard)
+    await follower.start()
+    await charger.push({"amp": 7})
+    await heard.more(than=1)
+    remove()
+    assert (await followed.update()).values["amp"] == 7
+
+
+async def test_a_charger_that_is_not_followed_hears_nothing(client: GoeClient) -> None:
+    heard = Heard()
+    Charger(client).listen(heard)()
+    assert heard.times == 0
+
+
+async def test_a_charger_whose_connection_is_lost_is_asked_over_http(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "FIRST_PAUSE", 60.0)
+    followed, heard = Charger(client, live=follower), Heard()
+    await follower.start()
+    await followed.update()
+    followed.listen(heard)
+    await charger.drop()
+    await heard.more()
+    assert not followed.live
+    reading = await followed.update()
+    assert charger.asked != []
+    assert reading.values["car"] == 4
+
+
+async def test_a_charger_that_is_only_followed_cannot_be_read_without_the_connection(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(live=follower)
+    with pytest.raises(CannotConnectError):
+        await followed.update()
+    await follower.start()
+    assert (await followed.update()).values == charger.values
+
+
+async def test_a_followed_charger_is_set_over_http_and_seen_to_have_taken_it(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.set(CURRENT, 10)
+    assert charger.was_set == [("amp", 10)]
+    assert charger.asked == []
+    assert (await followed.update()).state.requested_current == 10
+
+
+async def test_a_charger_that_is_only_followed_is_set_over_the_connection(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(live=follower)
+    await follower.start()
+    await followed.set(CURRENT, 10)
+    await followed.set(LOCAL_API, False)
+    assert charger.was_set == [("amp", 10), ("hai", False)]
+    assert (await followed.update()).values["hai"] is False
+    assert charger.asked == []
+
+
+async def test_a_followed_charger_whose_http_api_is_switched_off_goes_silent_there(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.set(LOCAL_API, False)
+    assert charger.was_silenced
+    assert (await followed.update()).values["hai"] is False

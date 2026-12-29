@@ -427,7 +427,7 @@ class LiveClient:
         """Give the charger's answer to the value that waits for it."""
         asked = str(message.get("requestId"))
         answer = self._waiting.get(asked.removesuffix("sm"))
-        if answer is None or answer.done():
+        if answer is None:
             return
         if asked.endswith("sm") and message.get("success") is True:
             # A yes to the message around the value: the answer to the value itself may follow.

@@ -55,6 +55,6 @@ def test_no_real_ip_mac_or_email_address_is_tracked(name: str, text: str) -> Non
 
 
 def test_the_charger_is_set_in_one_place_only() -> None:
-    written = {path.name: text.count("_client.write(") for path in (ROOT / "src" / "goe_connect").glob("*.py")
-               if "_client.write(" in (text := path.read_text(encoding="utf-8"))}
+    written = {path.name: text.count("_sets.write(") for path in (ROOT / "src" / "goe_connect").glob("*.py")
+               if "_sets.write(" in (text := path.read_text(encoding="utf-8"))}
     assert written == {"_charger.py": 3}
