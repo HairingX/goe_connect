@@ -95,7 +95,10 @@ go-eCharger-API-v2.
   (reported by one who watched it, ha-goecharger-api2; the values for `SkodaEnyaq` measured the same on
   a V5, but for `psm`, which its owner had set). Here `psm`, the phases, is changed only for the car
   that has one phase. Firmware 54 refused some of the names (reported, #86). go-e calls `ct` a free text of at most 64
-  characters (stated); what its app shows for a name it does not know has not been seen.
+  characters (stated), and the charger takes any name. **go-e's app stops working on the car's page
+  when the name is one it does not know** (measured 2026-12-29 on a V5 with 59.4; it worked again with a
+  name of the list). So only the cars of the list can be chosen; one that is not in it is `default`,
+  with its values set one by one.
 - `hai` `false` switches off the API this is sent over; then the charger answers 404 (stated, #294).
   It can only be switched on again in go-e's app.
 - `wifis` takes `[{}, {"ssid": "", "key": ""}]` for the second network, and `delw` 0 to 9 forgets one

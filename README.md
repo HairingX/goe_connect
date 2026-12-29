@@ -72,8 +72,8 @@ async def slower(charger: Charger) -> None:
 - `Charger.run()` does one of `ACTIONS`, such as ending a pause or learning a card.
 - `Charger.install()` installs a firmware from `offered()`; `newest()` is the newest finished one.
 - `Charger.send_power()` tells the charger the house's power, for charging with surplus solar power.
-- `Charger.set_car()` chooses one of `CARS`, and sets what that car needs. `car()` tells which it is,
-  and `own_car()` describes one that is not in the list.
+- `Charger.set_car()` chooses one of `CARS`, and sets what that car needs; `car()` tells which it is.
+  It takes no other car: go-e's app stops working on a charger whose car has a name the app does not know.
 - `Charger.set_network()` and `set_card_number()` set a Wi-Fi network and the number of a card.
 - A setting with `installer` protects lives or is set by the rules of the grid, such as the ground check.
   Show it to electricians only.

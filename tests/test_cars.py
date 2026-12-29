@@ -1,16 +1,17 @@
 """Choosing the car."""
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
 from goe_connect import (
     CARS,
+    Car,
     Charger,
     GoeClient,
     NotPossibleError,
     NotTakenError,
     car,
-    own_car,
     redact,
     secrets,
 )
@@ -89,32 +90,16 @@ async def test_the_car_shows_in_the_next_reading(
     assert car((await one.update()).values) == CAR["ford_explorer"]
 
 
-def test_an_owner_describes_a_car_of_their_own() -> None:
-    mine = own_car("  Enyaq 2027 ", lowest_current=8, pause=60, woken=True)
-    assert (mine.name, mine.own, mine.lowest_current, mine.pause, mine.woken) == (
-        "Enyaq 2027", "Enyaq 2027", 8, 60, True)
-    assert car({"ct": "enyaq 2027"}, [mine]) is mine
-    assert car({"ct": "Enyaq 2027"}) is None
-    assert car({"ct": "SkodaEnyaq"}, [mine]) == CAR["skoda_enyaq"]
-
-
-@pytest.mark.parametrize(("name", "numbers", "field", "reason"), [
-    ("", {}, "name", "wrong_form"), ("a\nb", {}, "name", "wrong_form"),
-    ("n" * 65, {}, "name", "too_long"), ("skodaenyaq", {}, "name", "name_taken"),
-    ("Standard", {}, "name", "name_taken"), ("x", {"lowest_current": 5}, "lowest_current", "out_of_range"),
-    ("x", {"lowest_current": 33}, "lowest_current", "out_of_range"),
-    ("x", {"pause": -1}, "pause", "out_of_range"), ("x", {"pause": 3601}, "pause", "out_of_range")])
-def test_a_car_that_cannot_be(name: str, numbers: dict[str, int], field: str, reason: str) -> None:
-    with pytest.raises(NotPossibleError, match=f"^{field}: ") as raised:
-        own_car(name, lowest_current=numbers.get("lowest_current", 6), pause=numbers.get("pause", 0))
-    assert raised.value.reason == reason
-
-
-async def test_a_car_of_ones_own_is_set_by_its_name(
-        client: GoeClient, charger: SimulatedCharger) -> None:
-    await Charger(client).set_car(own_car("Enyaq 2027", pause=60, woken=True))
-    assert dict(charger.was_set) == {
-        "ct": "Enyaq 2027", "mca": 6, "acp": True, "su": True, "mcpd": 60_000}
+@pytest.mark.parametrize("other", [
+    Car(name="mine", own="Enyaq 2027"), replace(CAR["skoda_enyaq"], own="Enyaq 2027"),
+    replace(CAR["skoda_enyaq"], pause=60)])
+async def test_only_a_car_of_the_list_is_given_to_the_charger(
+        client: GoeClient, charger: SimulatedCharger, other: Car) -> None:
+    """go-e's app stops working on a charger whose car has a name the app does not know."""
+    with pytest.raises(NotPossibleError) as raised:
+        await Charger(client).set_car(other)
+    assert raised.value.reason == "no_choice"
+    assert charger.was_set == []
 
 
 async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_give(
@@ -126,18 +111,7 @@ async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_gi
     assert charger.was_set == []
 
 
-async def test_the_phases_are_set_free_after_a_one_phase_car_of_ones_own(
-        client: GoeClient, charger: SimulatedCharger) -> None:
-    mine = own_car("My one-phase car", one_phase=True)
-    one = Charger(client)
-    charger.values["psm"] = 2
-    await one.set_car(mine, [mine])
-    assert charger.values["psm"] == 1
-    await one.set_car(CAR["skoda_enyaq"], [mine])
-    assert charger.values["psm"] == 0
-
-
-def test_a_name_an_owner_gave_a_car_is_not_shared() -> None:
+def test_a_name_that_is_not_in_the_list_is_not_shared() -> None:
     raw: dict[str, object] = {"ct": "Inas Zoe", "fna": "Charger", "cle": "error for Inas Zoe"}
     assert redact(raw)["ct"] == "**REDACTED**"
     assert "Inas Zoe" in secrets(raw)

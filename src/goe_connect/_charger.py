@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 from typing import cast
 
 from ._cars import KEY as CAR_KEY
-from ._cars import Car, car, with_it
+from ._cars import CARS, Car, car, with_it
 from ._client import (
     CannotConnectError,
     GoeClient,
@@ -166,24 +166,24 @@ class Charger:
         """The rules of the scheduler of firmware 60 as they are now; None without the scheduler."""
         return rules(await self._client.read((RULES, EVERY_CHARGER)))
 
-    async def set_car(self, wanted: Car, own_cars: Iterable[Car] = ()) -> None:
-        """Choose the car, and set what it needs: its lowest current, and how it is paused.
-
-        Args:
-            own_cars: the cars the owner has described, to know the one that was chosen before.
+    async def set_car(self, wanted: Car) -> None:
+        """Choose a car of `CARS`, and set what it needs: its lowest current, and how it is paused.
 
         Raises:
-            NotPossibleError: this charger does not know cars, or may not go as low as the car's
-                lowest current. Nothing was sent.
+            NotPossibleError: the car is not one of `CARS`, whose names go-e's app knows; this
+                charger does not know cars, or may not go as low as the car's lowest current.
+                Nothing was sent.
             RefusedError: the charger said no to some of it, and may have taken the rest.
             NotTakenError: it said yes, and some seconds later still has other values.
         """
+        if wanted not in CARS:
+            raise NotPossibleError("car", "no_choice")
         async with self._setting:
             raw = await self._client.read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
             if CAR_KEY not in raw:
                 raise NotPossibleError("car", "not_there")
             LOWEST_CURRENT.write(wanted.lowest_current, raw)
-            values = with_it(wanted, car(raw, own_cars))
+            values = with_it(wanted, car(raw))
             self._changes += 1
             self._sure_at, self._more_at = self._more_at, None
             await self._client.write(values)
