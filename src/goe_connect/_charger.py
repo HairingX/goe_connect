@@ -23,7 +23,16 @@ from ._firmware import KEY as FIRMWARE_KEY
 from ._firmware import number, offered
 from ._plan import ChargingPlan
 from ._rules import MOST_RULES, Rule, rules
-from ._settings import ACTIONS, ALL, RULES, Action, NotPossibleError, Setting, only
+from ._settings import (
+    ACTIONS,
+    ALL,
+    NUMBERS,
+    RULES,
+    Action,
+    NotPossibleError,
+    Setting,
+    only,
+)
 from ._state import KEYS, ChargerState, parse_state
 from ._status import ChargingStatus, StatusTracker
 
@@ -41,6 +50,8 @@ EVERY_CHARGER = "rbt"
 """Asked for along with what a charger can lack, as an answer without any value is an error."""
 
 NETWORKS = "wifis"
+
+LOWEST_CURRENT = next(one for one in NUMBERS if one.name == "min_current")
 
 TAKES = 5.0
 """Seconds a charger gets to show that it has taken a setting."""
@@ -159,14 +170,16 @@ class Charger:
         """Choose the car, and set what it needs: its lowest current, and how it is paused.
 
         Raises:
-            NotPossibleError: this charger does not know cars. Nothing was sent.
+            NotPossibleError: this charger does not know cars, or may not go as low as the car's
+                lowest current. Nothing was sent.
             RefusedError: the charger said no to some of it, and may have taken the rest.
             NotTakenError: it said yes, and some seconds later still has other values.
         """
         async with self._setting:
-            raw = await self._client.read((CAR_KEY, EVERY_CHARGER))
+            raw = await self._client.read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
             if CAR_KEY not in raw:
                 raise NotPossibleError("car", "not_there")
+            LOWEST_CURRENT.write(wanted.lowest_current, raw)
             values = with_it(wanted, car(raw))
             self._changes += 1
             self._sure_at, self._more_at = self._more_at, None

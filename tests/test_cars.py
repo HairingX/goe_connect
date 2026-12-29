@@ -3,7 +3,15 @@ from collections import Counter
 
 import pytest
 
-from goe_connect import CARS, Charger, GoeClient, NotPossibleError, NotTakenError, car
+from goe_connect import (
+    CARS,
+    Charger,
+    GoeClient,
+    NotPossibleError,
+    NotTakenError,
+    car,
+    own_car,
+)
 from goe_connect import _charger as module
 from goe_connect.testing import SimulatedCharger
 
@@ -77,3 +85,40 @@ async def test_the_car_shows_in_the_next_reading(
     await one.update()
     await one.set_car(CAR["ford_explorer"])
     assert car((await one.update()).values) == CAR["ford_explorer"]
+
+
+def test_an_owner_describes_a_car_of_their_own() -> None:
+    mine = own_car("  Enyaq 2027 ", lowest_current=8, pause=60, woken=True)
+    assert (mine.name, mine.own, mine.lowest_current, mine.pause, mine.woken) == (
+        "Enyaq 2027", "Enyaq 2027", 8, 60, True)
+    assert car({"ct": "enyaq 2027"}, [mine]) is mine
+    assert car({"ct": "Enyaq 2027"}) is None
+    assert car({"ct": "SkodaEnyaq"}, [mine]) == CAR["skoda_enyaq"]
+
+
+@pytest.mark.parametrize(("name", "numbers", "field", "reason"), [
+    ("", {}, "name", "wrong_form"), ("a\nb", {}, "name", "wrong_form"),
+    ("n" * 65, {}, "name", "too_long"), ("skodaenyaq", {}, "name", "name_taken"),
+    ("Standard", {}, "name", "name_taken"), ("x", {"lowest_current": 5}, "lowest_current", "out_of_range"),
+    ("x", {"lowest_current": 33}, "lowest_current", "out_of_range"),
+    ("x", {"pause": -1}, "pause", "out_of_range"), ("x", {"pause": 3601}, "pause", "out_of_range")])
+def test_a_car_that_cannot_be(name: str, numbers: dict[str, int], field: str, reason: str) -> None:
+    with pytest.raises(NotPossibleError, match=f"^{field}: ") as raised:
+        own_car(name, lowest_current=numbers.get("lowest_current", 6), pause=numbers.get("pause", 0))
+    assert raised.value.reason == reason
+
+
+async def test_a_car_of_ones_own_is_set_by_its_name(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    await Charger(client).set_car(own_car("Enyaq 2027", pause=60, woken=True))
+    assert dict(charger.was_set) == {
+        "ct": "Enyaq 2027", "mca": 6, "acp": True, "su": True, "mcpd": 60_000}
+
+
+async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_give(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.values |= {"var": 11, "ama": 8}
+    with pytest.raises(NotPossibleError) as raised:
+        await Charger(client).set_car(CAR["renault_zoe"])
+    assert raised.value.limits == {"low": 6, "high": 8}
+    assert charger.was_set == []

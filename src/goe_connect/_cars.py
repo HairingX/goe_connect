@@ -1,8 +1,11 @@
 """The cars a charger knows, and what is set with each of them."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+
+from ._settings import NotPossibleError
 
 KEY = "ct"
 
@@ -48,13 +51,46 @@ CARS: tuple[Car, ...] = (
 )
 
 
-def car(raw: Mapping[str, object]) -> Car | None:
-    """The car that is chosen; None for one that is not in the list."""
+LONGEST_NAME = 64
+"""Characters, as go-e says of the charger's name for a car."""
+LONGEST_PAUSE = 3600
+"""Seconds."""
+
+
+def own_car(
+    name: str, *, lowest_current: int = 6, can_pause: bool = True, woken: bool = False,
+    pause: int = 0, one_phase: bool = False,
+) -> Car:
+    """A car its owner describes, for one that is not in the list or behaves otherwise.
+
+    The name is what the charger is given, so go-e's app shows it as well.
+
+    Raises:
+        NotPossibleError: the name is empty, too long or that of a car in the list, or a number is
+            outside what a charger takes.
+    """
+    name = name.strip()
+    if not name or re.search(r"[\x00-\x1f]", name):
+        raise NotPossibleError("name", "wrong_form")
+    if len(name) > LONGEST_NAME:
+        raise NotPossibleError("name", "too_long")
+    if any(name.casefold() in (each.name.casefold(), each.own.casefold()) for each in CARS):
+        raise NotPossibleError("name", "name_taken")
+    if not 6 <= lowest_current <= 32:
+        raise NotPossibleError("lowest_current", "out_of_range", low=6, high=32)
+    if not 0 <= pause <= LONGEST_PAUSE:
+        raise NotPossibleError("pause", "out_of_range", low=0, high=LONGEST_PAUSE)
+    return Car(name=name, own=name, lowest_current=lowest_current, can_pause=can_pause,
+               woken=woken, pause=pause, one_phase=one_phase)
+
+
+def car(raw: Mapping[str, object], own_cars: Iterable[Car] = ()) -> Car | None:
+    """The car that is chosen, of the list and of `own_cars`; None for one that is in neither."""
     own = raw.get(KEY)
     if own == "":
         return CARS[0]
-    return next((each for each in CARS if isinstance(own, str) and own.casefold() == each.own.casefold()),
-                None)
+    return next((each for each in (*CARS, *own_cars)
+                 if isinstance(own, str) and own.casefold() == each.own.casefold()), None)
 
 
 def with_it(wanted: Car, before: Car | None) -> dict[str, object]:

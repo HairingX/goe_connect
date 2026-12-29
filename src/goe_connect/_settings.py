@@ -26,7 +26,7 @@ class NotPossibleError(ValueError):
 
         Args:
             reason: `out_of_range`, `not_whole`, `no_choice`, `whole_minutes`, `wrong_form`,
-                `too_long`, `not_there` or `overruled`, when another setting makes it count for
+                `too_long`, `not_there`, `name_taken` or `overruled`, when another setting makes it count for
                 nothing.
             limits: `low` and `high` when it is out of range.
         """
