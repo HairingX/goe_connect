@@ -115,7 +115,9 @@ go-eCharger-API-v2.
 - A car takes up to 22 s to draw the power it is offered (measured, nine starts). Within 60 s after
   the reason changed, a car that takes nothing is therefore taken to be starting.
 - The charger does not know that a car is full. It goes on waiting for its next hour, offers power
-  again, and the car takes none (measured 2026-12-19 and 21; reported, #260).
+  again, and the car takes none (measured 2026-12-19, 21 and 29; reported, #260). With energy left to
+  charge it offers power again in later hours, and from when the time only just suffices it goes on
+  with reason 9 (measured 2026-12-29).
 - The charger can say for about 10 s that no car is connected while it pretends to unplug it, as when
   it changes phases (reported, #248). It gives the same reason for some seconds with no car at all
   (measured 2026-12-27).
@@ -135,7 +137,10 @@ go-e calls it `nextTripPlanData` and explains none of it.
 - `neededTime` is how long it expects to charge: what is left of `ate` after `wh`, at the highest
   power it has measured, `mmp`. 7,997 Wh at 10,293 W is the 46 min 36 s it said (measured once).
 - `prices` are the starts of the slots it has chosen, in UTC. With one slot, 02:00, it was the
-  cheapest hour before the ready-by time in UTC and not in local time (measured once).
+  cheapest hour before the ready-by time in UTC and not in local time, and the charger offered power
+  at 02:00:05 UTC (measured 2026-12-29).
+- The slot stays in `prices` while it lasts, also after the car has stopped, and is gone when the
+  hour is over. `neededTime` counts down with what is left of `ate` (measured 2026-12-29).
 - A slot is an hour. Firmware from 60.0 also takes prices per quarter (stated, #293 and the change log of 60.3). It is taken to
   be a quarter when a slot starts off the hour, when two are less than an hour apart, or when the
   present price, `awcp`, lasts a quarter (assumed).
