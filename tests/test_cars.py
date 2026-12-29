@@ -10,8 +10,6 @@ from goe_connect import (
     NotPossibleError,
     NotTakenError,
     car,
-    fits,
-    own_car,
     redact,
     secrets,
 )
@@ -90,47 +88,6 @@ async def test_the_car_shows_in_the_next_reading(
     assert car((await one.update()).values) == CAR["ford_explorer"]
 
 
-def test_an_owner_describes_a_car_of_their_own() -> None:
-    mine = own_car("  Enyaq 2027 ", lowest_current=8, pause=60, woken=True)
-    assert (mine.name, mine.own, mine.lowest_current, mine.pause, mine.woken) == (
-        "Enyaq 2027", "default", 8, 60, True)
-
-
-def test_a_car_fits_a_charger_that_has_all_of_it() -> None:
-    mine = own_car("Enyaq 2027", lowest_current=8, pause=60, woken=True)
-    raw: dict[str, object] = {"ct": "default", "mca": 8, "acp": True, "su": True, "mcpd": 60_000, "psm": 2}
-    assert fits(mine, raw)
-    assert not fits(CAR["standard"], raw)
-    assert not fits(mine, raw | {"mcpd": 0})
-    assert not fits(mine, raw | {"ct": "SkodaEnyaq"})
-    one = own_car("One phase", one_phase=True)
-    assert fits(one, {"ct": "default", "mca": 6, "acp": True, "su": False, "mcpd": 0, "psm": 1})
-    assert not fits(one, {"ct": "default", "mca": 6, "acp": True, "su": False, "mcpd": 0, "psm": 2})
-
-
-@pytest.mark.parametrize(("name", "numbers", "field", "reason"), [
-    ("", {}, "name", "wrong_form"), ("a\nb", {}, "name", "wrong_form"),
-    ("n" * 65, {}, "name", "too_long"), ("skodaenyaq", {}, "name", "name_taken"),
-    ("Standard", {}, "name", "name_taken"), ("x", {"lowest_current": 5}, "lowest_current", "out_of_range"),
-    ("x", {"lowest_current": 33}, "lowest_current", "out_of_range"),
-    ("x", {"pause": -1}, "pause", "out_of_range"), ("x", {"pause": 3601}, "pause", "out_of_range")])
-def test_a_car_that_cannot_be(name: str, numbers: dict[str, int], field: str, reason: str) -> None:
-    with pytest.raises(NotPossibleError, match=f"^{field}: ") as raised:
-        own_car(name, lowest_current=numbers.get("lowest_current", 6), pause=numbers.get("pause", 0))
-    assert raised.value.reason == reason
-
-
-async def test_a_car_of_ones_own_is_the_standard_car_to_the_charger(
-        client: GoeClient, charger: SimulatedCharger) -> None:
-    """go-e's app stops working on a charger whose car has a name the app does not know."""
-    mine = own_car("Enyaq 2027", pause=60, woken=True)
-    await Charger(client).set_car(mine)
-    assert dict(charger.was_set) == {
-        "ct": "default", "mca": 6, "acp": True, "su": True, "mcpd": 60_000}
-    assert car(charger.values) == CAR["standard"]
-    assert fits(mine, charger.values)
-
-
 async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_give(
         client: GoeClient, charger: SimulatedCharger) -> None:
     charger.values |= {"var": 11, "ama": 8}
@@ -140,33 +97,7 @@ async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_gi
     assert charger.was_set == []
 
 
-async def test_the_phases_are_set_free_after_a_one_phase_car_of_ones_own(
-        client: GoeClient, charger: SimulatedCharger) -> None:
-    mine = own_car("My one-phase car", one_phase=True)
-    one = Charger(client)
-    charger.values["psm"] = 2
-    await one.set_car(mine)
-    assert charger.values["psm"] == 1
-    await one.set_car(CAR["skoda_enyaq"], mine)
-    assert charger.values["psm"] == 0
-
-
-@pytest.mark.parametrize(("elsewhere", "freed"), [
-    ({"mcpd": 30_000}, True), ({"ct": "kiaSoul", "su": True}, False), ({"psm": 2}, False)])
-async def test_a_car_of_ones_own_from_before_is_only_believed_while_the_charger_can_have_it(
-        client: GoeClient, charger: SimulatedCharger, elsewhere: dict[str, object], freed: bool) -> None:
-    """Another car or other phases may have been chosen elsewhere since; another pause is still it."""
-    mine = own_car("My one-phase car", one_phase=True)
-    one = Charger(client)
-    await one.set_car(mine)
-    charger.values |= elsewhere
-    charger.was_set.clear()
-    await one.set_car(CAR["skoda_enyaq"], mine)
-    assert ("psm" in dict(charger.was_set)) is freed
-    assert charger.values["psm"] == (0 if freed else elsewhere.get("psm", 1))
-
-
-def test_a_name_an_owner_gave_a_car_is_not_shared() -> None:
+def test_a_name_that_is_not_in_the_list_is_not_shared() -> None:
     raw: dict[str, object] = {"ct": "Inas Zoe", "fna": "Charger", "cle": "error for Inas Zoe"}
     assert redact(raw)["ct"] == "**REDACTED**"
     assert "Inas Zoe" in secrets(raw)
