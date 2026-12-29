@@ -151,6 +151,21 @@ async def test_the_phases_are_set_free_after_a_one_phase_car_of_ones_own(
     assert charger.values["psm"] == 0
 
 
+@pytest.mark.parametrize(("elsewhere", "freed"), [
+    ({"mcpd": 30_000}, True), ({"ct": "kiaSoul", "su": True}, False), ({"psm": 2}, False)])
+async def test_a_car_of_ones_own_from_before_is_only_believed_while_the_charger_can_have_it(
+        client: GoeClient, charger: SimulatedCharger, elsewhere: dict[str, object], freed: bool) -> None:
+    """Another car or other phases may have been chosen elsewhere since; another pause is still it."""
+    mine = own_car("My one-phase car", one_phase=True)
+    one = Charger(client)
+    await one.set_car(mine)
+    charger.values |= elsewhere
+    charger.was_set.clear()
+    await one.set_car(CAR["skoda_enyaq"], mine)
+    assert ("psm" in dict(charger.was_set)) is freed
+    assert charger.values["psm"] == (0 if freed else elsewhere.get("psm", 1))
+
+
 def test_a_name_an_owner_gave_a_car_is_not_shared() -> None:
     raw: dict[str, object] = {"ct": "Inas Zoe", "fna": "Charger", "cle": "error for Inas Zoe"}
     assert redact(raw)["ct"] == "**REDACTED**"

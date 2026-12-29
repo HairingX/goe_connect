@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from ._settings import NotPossibleError
 
 KEY = "ct"
+PHASES = "psm"
 
 
 @dataclass(frozen=True, kw_only=True, match_args=False)
@@ -108,6 +109,15 @@ def fits(wanted: Car, raw: Mapping[str, object]) -> bool:
     return all(raw.get(key) == value for key, value in with_it(wanted, wanted).items())
 
 
+def still(before: Car, raw: Mapping[str, object]) -> bool:
+    """Whether a car of the owner's own that was chosen can still be the one the charger has.
+
+    To the charger it is the standard car, on one phase when the car has only one. Its other values
+    may have been changed since, as in go-e's app, without another car being chosen.
+    """
+    return car(raw) is CARS[0] and (not before.one_phase or raw.get(PHASES) == 1)
+
+
 def with_it(wanted: Car, before: Car | None) -> dict[str, object]:
     """The charger's values to set for a car.
 
@@ -118,7 +128,7 @@ def with_it(wanted: Car, before: Car | None) -> dict[str, object]:
         KEY: wanted.own, "mca": wanted.lowest_current, "acp": wanted.can_pause, "su": wanted.woken,
         "mcpd": wanted.pause * 1000}
     if wanted.one_phase:
-        values["psm"] = 1
+        values[PHASES] = 1
     elif before is not None and before.one_phase:
-        values["psm"] = 0
+        values[PHASES] = 0
     return values

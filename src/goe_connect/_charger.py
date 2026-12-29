@@ -10,7 +10,8 @@ from time import monotonic
 from typing import cast
 
 from ._cars import KEY as CAR_KEY
-from ._cars import Car, car, with_it
+from ._cars import PHASES as PHASES_KEY
+from ._cars import Car, car, still, with_it
 from ._client import (
     CannotConnectError,
     GoeClient,
@@ -170,8 +171,8 @@ class Charger:
         """Choose the car, and set what it needs: its lowest current, and how it is paused.
 
         Args:
-            before: the car that was chosen, when it is one of the owner's own, which the charger
-                cannot tell from the standard car.
+            before: the car of the owner's own that was chosen, which the charger cannot tell from
+                the standard car. It is only believed while the charger can still have that car.
 
         Raises:
             NotPossibleError: this charger does not know cars, or may not go as low as the car's
@@ -180,11 +181,13 @@ class Charger:
             NotTakenError: it said yes, and some seconds later still has other values.
         """
         async with self._setting:
-            raw = await self._client.read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
+            raw = await self._client.read(
+                (CAR_KEY, PHASES_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
             if CAR_KEY not in raw:
                 raise NotPossibleError("car", "not_there")
             LOWEST_CURRENT.write(wanted.lowest_current, raw)
-            values = with_it(wanted, before or car(raw))
+            there = before if before is not None and still(before, raw) else car(raw)
+            values = with_it(wanted, there)
             self._changes += 1
             self._sure_at, self._more_at = self._more_at, None
             await self._client.write(values)
