@@ -242,7 +242,10 @@ class NumberSetting(Setting[float]):
             return self.off
         if isinstance(inner, bool) or not isinstance(inner, (int, float)):
             return None
-        return round(inner / self.scale, 6)
+        value = round(inner / self.scale, 6)
+        # The charger keeps some numbers with seven digits: 250.7 comes back as 250.6999969.
+        near = round(round(value / self.step) * self.step, 6)
+        return near if self.same(near, value) else value
 
     @override
     def _to(self, value: float) -> object:

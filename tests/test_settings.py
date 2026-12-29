@@ -457,3 +457,11 @@ def test_an_mqtt_topic_ends_as_the_charger_needs_it_to() -> None:
     ({"type": 0, "value": None}, None), ({"type": 2, "value": 5}, None)])
 def test_how_long_it_charged(value: object, seconds: float | None) -> None:
     assert DETAIL["charging_time"].read({"cdi": value, "rbt": 10_000}) == seconds
+
+
+def test_a_number_is_read_as_it_was_set_and_not_as_the_charger_keeps_it() -> None:
+    assert NUMBER["reconnection_highest_voltage"].read({"rmav": 250.6999969}) == 250.7
+    assert NUMBER["reconnection_lowest_frequency"].read({"rmif": 49.90000153}) == 49.9
+    assert NUMBER["price_limit"].read({"awp": 45.119998931}) == 45.12
+    # What is really between two steps is left as it is.
+    assert NUMBER["energy_to_charge"].read({"ate": 8084}) == 8.084
