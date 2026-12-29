@@ -86,22 +86,36 @@ go-eCharger-API-v2.
   before (reported with a table, #359).
 - The local API has stopped answering when it was asked for much and often (reported by several,
   #287, #299). After a setting only that value and the state are read again.
-- The ground check, `nmo`, needs a restart to count (reported, #165). It and the limits of the grid are
-  for the electrician: they are read and not set.
 - The moments, such as `lccfc`, `lbp`, `lwf` and `clea`, are milliseconds on the clock of `rbt`. For
   `lwf` and `clea`, which go-e calls ages, that fits a connection lost at the same moment (measured once).
+
+- `nmo` is Norway mode: `true` switches the ground check off (stated). It counts after a restart
+  (reported, #165). It and the limits of the grid are marked as the electrician's.
+- `ct` is the car, by names of go-e's app. The app sets `mca`, `acp`, `su`, `mcpd` and `psm` with it
+  (reported by one who watched it, ha-goecharger-api2; the values for `SkodaEnyaq` measured the same on
+  a V5, but for `psm`, which its owner had set). Here `psm`, the phases, is changed only for the car
+  that has one phase. Firmware 54 refused some of the names (reported, #86). go-e calls `ct` a free text of at most 64
+  characters (stated); what its app shows for a name it does not know has not been seen.
+- `hai` `false` switches off the API this is sent over; then the charger answers 404 (stated, #294).
+  It can only be switched on again in go-e's app.
+- `wifis` takes `[{}, {"ssid": "", "key": ""}]` for the second network, and `delw` 0 to 9 forgets one
+  (stated). `key` is read back as whether there is a password. Not tried here.
+- The number of a card is set as `rfid` in `cards`, or as `c0i` (stated). It is read back as whether
+  there is one. Not tried here.
+- `hws`, `wen`, `wan` and `wak` (this API over Wi-Fi, Wi-Fi itself, and the hotspot's name and password)
+  are in go-e's oldest documentation, and `hsa`, a login on this API, in all. A V5 gives none of them.
+  They are settings for the chargers that do. This library cannot log in.
+- `cmse` is called read-only in go-e's lists, which also say what setting it does; another integration
+  sets it.
 
 ### Not set, and why
 
 | Values | Why |
 |---|---|
-| `nmo`, `gmtr`, `rmaf`, `rmav`, `rmif`, `rmiv`, `rsre`, `rsrr`, `ufa`, `ufe`, `ufm`, `ufs`, `uve`, `uvs`, `uvt`, `pgr`, `pdi` | The ground check protects lives, and the rest is set by the rules of the grid. They are for the electrician, and can be read. |
-| `hai`, `hsa` | They switch off the very API this is sent over, or lock it with a password. |
-| `wifis`, `delw`, and the hotspot's name and password | One mistake, and the charger is off the network. They hold passwords. |
-| `awpl`, `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc` | A price list and certificates do not fit in a request. |
+| `awpl` | A price list for a day is about ten times longer than a request has room for (stated, #152), and go-e has not described its new form (`v2`, an object). |
+| `mck`, `mqcc`, `msc`, `ocppck`, `ocppcc`, `ocppsc` | Certificates do not fit in a request either. |
 | `pco`, `gsa`, `rsa`, `ocppti`, `ocppfai` | The charger, its controller or the factory writes them for itself. |
 | `smd` | Nobody has said what form it takes (discussion 290). |
-| The number of a card | `lrn` learns it from the card. |
 | `fsp` | It only shows a state. |
 
 ## What the charger is doing
@@ -148,6 +162,9 @@ go-e calls it `nextTripPlanData` and explains none of it.
   first and dearest (measured).
 - The charger works its decision out again every second and does not promise the plan (stated, #260).
 - It is given in other modes and without a car too, but only counts in the ready-by mode.
+
+- `inva`, `mcca`, `mlra`, `ocppca`, `ocppaa`, `ocpplea`, `scaa` and `lcs`, which go-e calls ages, are taken
+  to be moments on the clock of `rbt`, as `lwf` and `clea` were measured to be (assumed).
 
 ## Where go-e's lists disagree
 

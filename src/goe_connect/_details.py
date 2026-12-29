@@ -1,6 +1,7 @@
 """What else a charger tells: values shown as they are, each with its place and unit."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -13,6 +14,10 @@ LATE = 60_000
 """ms a moment can be ahead of the clock it is compared to, as the two are read one after the other."""
 
 
+CREDENTIALS = re.compile(r"://[^\s/@]*@")
+"""The user and password of an address."""
+
+
 class Kind(StrEnum):
     """What sort of value a detail is."""
 
@@ -21,6 +26,9 @@ class Kind(StrEnum):
     CHOICE = "choice"
     CHARGING_TIME = "charging_time"
     """How long it charged: a length, or while it charges the moment it started."""
+    TEXT = "text"
+    COUNT = "count"
+    """How many there are in a list."""
     SINCE_START = "since_start"
     """A moment, in milliseconds after the charger started."""
 
@@ -65,14 +73,19 @@ class Detail:
             return _charging_time(value, raw.get("rbt"))
         if self.kind is Kind.YES_NO:
             return value if isinstance(value, bool) else None
+        if self.kind is Kind.TEXT:
+            # An error can quote the address it failed at, with the user and password in it.
+            return CREDENTIALS.sub("://", value) if isinstance(value, str) and value else None
+        if self.kind is Kind.COUNT:
+            return float(len(cast(list[object], value))) if isinstance(value, list) else None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         if self.kind is Kind.CHOICE:
             return next((name for name, number in self.choices if number == value), None)
         if self.kind is Kind.SINCE_START:
             now = raw.get("rbt")
-            # A moment that is to come was before the charger last started.
-            if not isinstance(now, (int, float)) or value > now + LATE:
+            # A moment that is to come was before the charger last started, and 0 is never.
+            if not isinstance(now, (int, float)) or value > now + LATE or value == 0:
                 return None
             return max(0.0, now - value) / 1000
         return round(value / self.scale + self.offset, 6)
@@ -132,8 +145,21 @@ DETAILS: tuple[Detail, ...] = (
         ("available", 0), ("preparing", 1), ("charging", 2), ("suspended_by_charger", 3),
         ("suspended_by_car", 4), ("finishing", 5), ("reserved", 6), ("out_of_service", 7),
         ("faulted", 8))),
-    *_numbers("A", temperature_current_limit="amt", load_balancing_current="loa"),
-    *_numbers("W", highest_power="mmp", average_power="tpa", grid_power="pgrid", solar_power="ppv",
+    Detail(name="wifi_connecting", key="wsms", kind=Kind.CHOICE, choices=(
+        ("idle", 0), ("scanning", 1), ("connecting", 2), ("connected", 3))),
+    Detail(name="internet_time_status", key="tsss", kind=Kind.CHOICE, choices=(
+        ("not_set", 0), ("set", 1), ("setting", 2))),
+    Detail(name="wifi_channel", key="ccw", path=("channel",)),
+    Detail(name="wifi_bandwidth", key="wbw", unit="MHz", scale=0.05),
+    Detail(name="networks_in_reach", key="scan", kind=Kind.COUNT),
+    Detail(name="controllers_found", key="ctrls", kind=Kind.COUNT),
+    *(Detail(name=name, key=key, kind=Kind.TEXT) for name, key in {
+        "network_route": "nif", "solar_data_source": "dsrc", "mqtt_error": "mlr",
+        "ocpp_error": "ocpple", "cloud_error": "cle"}.items()),
+    *_numbers("A", temperature_current_limit="amt", load_balancing_current="loa",
+              solar_current_change="deltaa"),
+    Detail(name="size", key="var", unit="kW"),
+    *_numbers("W", solar_power_change="deltap", highest_power="mmp", average_power="tpa", grid_power="pgrid", solar_power="ppv",
               battery_power="pakku", average_grid_power="pvopt_averagePGrid",
               average_solar_power="pvopt_averagePPv", average_battery_power="pvopt_averagePAkku"),
     *_numbers(None, phases_in_use="pnp", activated_by="trx", digital_input_states="din", wifi_errors="wsc"),
@@ -165,11 +191,15 @@ DETAILS: tuple[Detail, ...] = (
       for phase, place in enumerate(range(first, first + 3), 1)),
     *_since(charging_started="lcctc", charging_stopped="lccfc", test_charging_started="tls", car_arrived="lccfi",
             reason_changed="lmsc", button_pressed="lbp", phase_switched="lfspt", card_read="lrr",
-            wifi_failed="lwf", cloud_failed="clea"),
+            wifi_failed="lwf", cloud_failed="clea", wifi_searched="scaa", solar_calculated="lpc",
+            solar_surplus_calculated="lpsc", solar_data_received="inva",
+            phase_switch_wished="fsptws", mqtt_connected_since="mcca", mqtt_failed="mlra",
+            ocpp_connected_since="ocppca", ocpp_accepted_since="ocppaa",
+            ocpp_transaction_ended="ocppte", ocpp_failed="ocpplea", controller_searched="lcs"),
     Detail(name="failsafe", key="fse", kind=Kind.YES_NO),
     *_numbers("A", failsafe_current="fsi"),
     *_numbers(None, failsafe_countdown="fsc"),
-    # Set by the electrician, by the rules of the grid. They are shown and never changed.
+    # For the electrician: also settings, which not everyone is shown.
     Detail(name="ground_check_off", key="nmo", kind=Kind.YES_NO),
     Detail(name="under_frequency_mode", key="ufm", kind=Kind.CHOICE, choices=(
         ("nominal", 0), ("actual", 1))),

@@ -6,8 +6,10 @@ from goe_connect.testing import example_values
 def test_all_of_a_known_charger_is_understood() -> None:
     assert not_understood(example_values()) == {}
     assert lacking(example_values()) == (
-        "activation_timeout", "tamper_protection", "ocpp_stop_at_restart", "iso_15118",
-        "ocpp_tariff_text", "adapter_current_limit", "solar_current_limit", "total_calibrated_energy",
+        "activation_timeout", "tamper_protection", "ocpp_stop_at_restart", "cloud_api", "local_api_over_wifi", "local_api_login",
+        "wifi_enabled", "iso_15118", "hotspot_name",
+        "ocpp_tariff_text", "wifi_channel",
+        "adapter_current_limit", "solar_current_limit", "total_calibrated_energy",
         "session_calibrated_energy", "failsafe", "failsafe_current", "failsafe_countdown")
 
 

@@ -26,7 +26,7 @@ class NotPossibleError(ValueError):
 
         Args:
             reason: `out_of_range`, `not_whole`, `no_choice`, `whole_minutes`, `wrong_form`,
-                `too_long`, `not_there` or `overruled`, when another setting makes it count for
+                `too_long`, `not_there`, `name_taken` or `overruled`, when another setting makes it count for
                 nothing.
             limits: `low` and `high` when it is out of range.
         """
@@ -81,6 +81,10 @@ class Setting[T]:
     """Whether it can hold a password or give access, so that it must not be shown or kept."""
     either: Setting[T] | None = None
     """Where a charger without this value has it instead."""
+    installer: bool = False
+    """Whether it is for the electrician only: it protects lives, or the rules of the grid set it."""
+    silences: T | None = None
+    """The value after which the charger no longer answers here."""
     overruled_by: str | None = None
     """A value that makes this one count for nothing while it holds something."""
 
@@ -238,7 +242,10 @@ class NumberSetting(Setting[float]):
             return self.off
         if isinstance(inner, bool) or not isinstance(inner, (int, float)):
             return None
-        return round(inner / self.scale, 6)
+        value = round(inner / self.scale, 6)
+        # The charger keeps some numbers with seven digits: 250.7 comes back as 250.6999969.
+        near = round(float(round(value / self.step) * self.step), 6)
+        return near if self.same(near, value) else value
 
     @override
     def _to(self, value: float) -> object:
@@ -468,6 +475,25 @@ def _powers() -> tuple[NumberSetting, ...]:
         ))
 
 
+def _grid() -> tuple[NumberSetting, ...]:
+    """What the rules of the grid decide."""
+    volt = {"reconnection_highest_voltage": "rmav", "reconnection_lowest_voltage": "rmiv",
+            "under_voltage_threshold": "uvt"}
+    hertz = {"reconnection_highest_frequency": "rmaf", "reconnection_lowest_frequency": "rmif",
+             "under_frequency_start": "ufa", "under_frequency_stop": "ufs"}
+    return (
+        *(NumberSetting(name=name, key=key, low=100, high=300, step=0.1, unit="V", whole=False,
+                        installer=True) for name, key in volt.items()),
+        *(NumberSetting(name=name, key=key, low=45, high=65, step=0.01, unit="Hz", whole=False,
+                        installer=True) for name, key in hertz.items()),
+        NumberSetting(name="reconnection_time", key="gmtr", low=0, high=3600, unit="s", installer=True),
+        NumberSetting(name="under_voltage_time", key="uvs", low=0, high=60_000, unit="ms",
+                      installer=True),
+        NumberSetting(name="slow_start_rate", key="rsrr", low=0, high=100, step=0.01, unit="%/s",
+                      whole=False, installer=True),
+    )
+
+
 NUMBERS: tuple[NumberSetting, ...] = (
     NumberSetting(name="energy_to_charge", key="ate", low=0, high=200, step=0.1, unit="kWh",
                   scale=1000, whole=False, everyday=True),
@@ -481,7 +507,7 @@ NUMBERS: tuple[NumberSetting, ...] = (
     NumberSetting(name="load_balancing_priority", key="lop", low=0, high=99),
     NumberSetting(name="price_area", key="awc", low=0, high=65_535),
     NumberSetting(name="modbus_port", key="msp", low=1, high=65_535),
-    *_currents(), *_lengths(), *_powers(),
+    *_currents(), *_lengths(), *_powers(), *_grid(),
 )
 
 SWITCHES: tuple[SwitchSetting, ...] = (
@@ -502,8 +528,17 @@ SWITCHES: tuple[SwitchSetting, ...] = (
         "ocpp_rotate_phases": "ocppr", "ocpp_local_list": "ocppla",
         "ocpp_authorize_offline": "ocpplo", "ocpp_unknown_offline": "ocppao",
         "ocpp_same_card_stops": "orsch", "ocpp_stop_at_restart": "osr", "ocpp_remote_log": "ocpprl",
-        "old_http_api": "hla",
+        "old_http_api": "hla", "cloud_api": "cae", "controller_search": "cmse",
     }.items()),
+    SwitchSetting(name="local_api", key="hai", silences=False),
+    # Only some chargers give these.
+    SwitchSetting(name="local_api_over_wifi", key="hws", silences=False),
+    SwitchSetting(name="local_api_login", key="hsa", silences=True),
+    SwitchSetting(name="wifi_enabled", key="wen", silences=False),
+    SwitchSetting(name="ground_check", key="nmo", inverted=True, installer=True),
+    *(SwitchSetting(name=name, key=key, installer=True) for name, key in {
+        "under_frequency_control": "ufe", "under_voltage_control": "uve", "slow_start": "rsre",
+        "grid_protected": "pgr", "input_protected": "pdi"}.items()),
 )
 
 LOCK_WHEN = {"always_locked": 0, "locked_with_car": 1, "locked_while_charging": 2,
@@ -512,6 +547,8 @@ SCHEDULE = {"off": 0, "allow": 1, "block": 2, "allow_from_grid": 3, "block_from_
 RULES = "sch_rules"
 """The scheduler of firmware 60. The three schedules count while it has no rules."""
 DAYS = {"weekdays": "sch_week", "saturday": "sch_satur", "sunday": "sch_sund"}
+
+ISO_15118 = {"off": 0, "optional": 1, "forced": 2}
 
 CHOICES: tuple[ChoiceSetting, ...] = (
     ChoiceSetting(name="mode", key="lmo", choices={"default": 3, "price": 4, "ready_by": 5},
@@ -534,7 +571,11 @@ CHOICES: tuple[ChoiceSetting, ...] = (
         "none": 0, "european": 1, "us": 2, "australian": 3}),
     ChoiceSetting(name="ocpp_meter_values", key="ocppcm", choices={
         "with_transaction": 0, "while_charging": 1}),
-    ChoiceSetting(name="iso_15118", key="iso2en", choices={"off": 0, "optional": 1, "forced": 2}),
+    ChoiceSetting(name="under_frequency_mode", key="ufm", choices={"nominal": 0, "actual": 1},
+                  installer=True),
+    # go-e's list and another project have two names for it.
+    ChoiceSetting(name="iso_15118", key="iso2en", choices=ISO_15118, either=ChoiceSetting(
+        name="iso_15118", key="iso2ena", choices=ISO_15118)),
     OrderSetting(name="phase_order", key="map", choices={
         "_".join(order): 0 for order in permutations("123")}),
     *(ChoiceSetting(name=f"schedule_{day}", key=key, path=("control",), choices=SCHEDULE,
@@ -555,8 +596,8 @@ CARDS = 10
 
 TEXTS: tuple[TextSetting, ...] = (
     TextSetting(name="name", key="fna", pattern=r"[^\x00-\x1f]+"),
-    TextSetting(name="car_type", key="ct"),
     TextSetting(name="time_zone_name", key="tzt"),
+    TextSetting(name="hotspot_name", key="wan", pattern=r"[^\x00-\x1f]+", longest=32),
     TextSetting(name="ocpp_tariff_text", key="ocpptt", longest=200),
     *(TextSetting(name=name, key=key, pattern=COLOUR, longest=7) for name, key in {
         "colour_idle": "cid", "colour_waiting": "cwc", "colour_charging": "cch",
@@ -576,6 +617,7 @@ PRIVATE_TEXTS: tuple[TextSetting, ...] = (
     TextSetting(name="ocpp_server", key="ocppu", pattern=ADDRESS, longest=200, private=True),
     TextSetting(name="ocpp_card", key="ocppd", private=True),
     TextSetting(name="load_balancing_group", key="log", private=True),
+    TextSetting(name="hotspot_password", key="wak", longest=63, private=True),
 )
 """Texts that can hold a password, a card or the serial number, or join a group of chargers."""
 

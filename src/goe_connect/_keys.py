@@ -5,6 +5,8 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import cast
 
+from ._cars import is_own
+
 NAMED = frozenset("""
     acp acs acu adi alw alwt ama amp amt ara ate atp att aus avgfhz awc awcp awe awp awpl
     bac bar c0e c0i c0n c1e c1i c1n c2e c2i c2n c3e c3i c3n c4e c4i c4n c5e c5i c5n c6e c6i
@@ -34,7 +36,7 @@ PRIVATE = frozenset("""
     c0i c0n c1i c1n c2i c2n c3i c3n c4i c4n c5i c5n c6i c6n c7i c7n c8i c8n c9i c9n cak
     cards ccd cce ccw cert cle ctrls data dll dns dsrc evt fna gsa host iccid imei imsi log
     lri mcu mht mia mlr mtp ocppcc ocppck ocppd ocpple ocppsc ocppti ocpptt ocppu pass pco
-    scan smd sock sse tsi wcb wfb wifis wpb wsl wsm
+    scan smd sock sse tsi wak wan wcb wfb wifis wpb wsl wsm
 """.split())
 """Values that name a person, a place, a network, a card or the charger itself, or give access."""
 
@@ -67,10 +69,19 @@ def _texts(value: object) -> Iterator[str]:
         yield str(value)
 
 
+OWN = "ct"
+"""The car: a name of go-e's list, or one its owner gave it."""
+
+
+def _own(raw: Mapping[str, object]) -> tuple[str, ...]:
+    """The keys that are private in this charger because of what they hold."""
+    return (OWN,) if is_own(raw) else ()
+
+
 def secrets(raw: Mapping[str, object]) -> tuple[str, ...]:
     """Each private text of the charger that can be looked for in other texts, the longest first."""
     product = " ".join(str(raw.get(key, "")) for key in PRODUCT).casefold()
-    found = {text for key in PRIVATE for text in _texts(raw.get(key))
+    found = {text for key in (*PRIVATE, *_own(raw)) for text in _texts(raw.get(key))
              if len(text) >= SHORTEST_SECRET and text.casefold() not in product}
     return tuple(sorted(found, key=lambda text: (-len(text), text)))
 
@@ -117,9 +128,9 @@ def redact(raw: Mapping[str, object]) -> dict[str, object]:
     out of the other values. Of a value go-e does not name, only its shape is kept, and its
     numbers without decimals.
     """
-    private = secrets(raw)
+    private, hidden = secrets(raw), PRIVATE | set(_own(raw))
     return {
-        key: (REDACTED if value not in (None, "", [], {}) else value) if key in PRIVATE
+        key: (REDACTED if value not in (None, "", [], {}) else value) if key in hidden
         else _known(value, private) if key in NAMED else _unknown(value, private)
         for key, value in raw.items()
     }

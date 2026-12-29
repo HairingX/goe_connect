@@ -39,12 +39,15 @@ DETAIL = {one.name: one for one in DETAILS}
 
 
 def test_every_name_is_used_once() -> None:
-    names = Counter(one.name for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS))
-    assert [name for name, times in names.items() if times > 1] == []
+    for table in ((*ALL, *PRIVATE_TEXTS, *ACTIONS), DETAILS):
+        names = Counter(one.name for one in table)
+        assert [name for name, times in names.items() if times > 1] == []
 
 
 def test_go_e_names_every_value_that_is_used() -> None:
-    assert [one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS) if one.key not in NAMED] == []
+    # Others have seen these on a charger, or they are in go-e's oldest documentation.
+    assert {one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS)} - NAMED == {
+        "cae", "hws", "wen", "wan", "wak"}
 
 
 def test_what_most_owners_use() -> None:
@@ -53,20 +56,27 @@ def test_what_most_owners_use() -> None:
         "cheap_top_up", "mode", "force", "phases", "cable_lock", "ready_by"}
 
 
-def test_what_the_electrician_sets_can_only_be_read() -> None:
-    settable = {one.key for one in (*ALL, *ACTIONS)}
-    assert settable.isdisjoint({
+def test_what_is_for_the_electrician_says_so() -> None:
+    assert {one.key for one in ALL if one.installer} == {
         "nmo", "gmtr", "rmaf", "rmav", "rmif", "rmiv", "rsre", "rsrr", "ufa", "ufe", "ufm", "ufs",
-        "uve", "uvs", "uvt", "pgr", "pdi", "fsp"})
-    # What would lose the connection.
-    assert settable.isdisjoint({"hai", "hsa", "wifis", "delw"})
+        "uve", "uvs", "uvt", "pgr", "pdi"}
+    # The networks are set apart, and the last only shows a state.
+    assert {one.key for one in (*ALL, *ACTIONS)}.isdisjoint({"wifis", "delw", "fsp"})
+
+
+def test_the_ground_check_is_on_when_the_charger_calls_norway_mode_off() -> None:
+    check = SWITCH["ground_check"]
+    assert check.read({"nmo": False}) is True
+    assert check.write(False, {}) is True
 
 
 def test_what_is_private_is_not_among_what_is_shown() -> None:
     assert all(one.private for one in PRIVATE_TEXTS)
     # The charger's and the cards' names, and what a tariff says, are the owner's own to show.
-    assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt"}
-    assert {one.key for one in DETAILS if one.key in PRIVATE} == {"cards"}
+    assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt", "wan"}
+    # Of these only how many, a channel, or an error's text without any user and password is given.
+    assert {one.key for one in DETAILS if one.key in PRIVATE} == {
+        "cards", "ccw", "scan", "ctrls", "mlr", "ocpple", "cle", "dsrc"}
 
 
 @pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
@@ -79,7 +89,9 @@ def test_what_the_charger_has_is_understood_and_written_back_the_same(setting: S
     assert value is not None
     written = {setting.key: setting.write(value, raw)}
     assert setting.read(written) == value
-    if not setting.dated and not setting.sparse and setting.key != "loty":
+    # Some numbers have more digits than a charger keeps.
+    exact = not isinstance(raw[setting.key], float)
+    if exact and not setting.dated and not setting.sparse and setting.key != "loty":
         assert _plain(written[setting.key]) == _plain(raw[setting.key])
 
 
@@ -250,9 +262,10 @@ def test_every_detail_is_read_or_not_given(detail: Detail) -> None:
     value = detail.read(raw)
     if value is None:
         inner = raw.get(detail.key) if not detail.path else None
-        assert inner is None or not detail.exists(raw)
+        # A moment of 0 is never.
+        assert inner in (None, 0) or not detail.exists(raw)
     else:
-        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str}.get(
+        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str, Kind.TEXT: str}.get(
             detail.kind, float))
 
 
@@ -447,3 +460,28 @@ def test_an_mqtt_topic_ends_as_the_charger_needs_it_to() -> None:
     ({"type": 0, "value": None}, None), ({"type": 2, "value": 5}, None)])
 def test_how_long_it_charged(value: object, seconds: float | None) -> None:
     assert DETAIL["charging_time"].read({"cdi": value, "rbt": 10_000}) == seconds
+
+
+def test_a_number_is_read_as_it_was_set_and_not_as_the_charger_keeps_it() -> None:
+    assert NUMBER["reconnection_highest_voltage"].read({"rmav": 250.6999969}) == 250.7
+    assert NUMBER["reconnection_lowest_frequency"].read({"rmif": 49.90000153}) == 49.9
+    assert NUMBER["price_limit"].read({"awp": 45.119998931}) == 45.12
+    # What is really between two steps is left as it is.
+    assert NUMBER["energy_to_charge"].read({"ate": 8084}) == 8.084
+
+
+def test_a_list_is_counted_and_a_text_is_given_when_there_is_one() -> None:
+    assert DETAIL["networks_in_reach"].read({"scan": [1, 2, 3]}) == 3
+    assert DETAIL["networks_in_reach"].read({"scan": None}) is None
+    assert [DETAIL["network_route"].read({"nif": value}) for value in ("st", "", None)] == [
+        "st", None, None]
+    assert DETAIL["wifi_bandwidth"].read({"wbw": 1}) == 20
+
+
+def test_an_error_text_never_has_a_user_and_password() -> None:
+    text = "connect to mqtts://me:my-password@192.0.2.1:8883 failed"
+    assert DETAIL["mqtt_error"].read({"mlr": text}) == "connect to mqtts://192.0.2.1:8883 failed"
+
+
+def test_a_moment_of_0_is_never() -> None:
+    assert DETAIL["controller_searched"].read({"lcs": 0, "rbt": 6_900_742_833}) is None

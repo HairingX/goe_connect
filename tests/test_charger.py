@@ -377,3 +377,92 @@ async def test_what_was_not_taken_is_read_again(
         await one.set(ZERO_FEED_IN, True)
     charger.values["fzf"] = True
     assert ZERO_FEED_IN.read((await one.update()).values) is True
+
+
+LOCAL_API = next(one for one in SWITCHES if one.name == "local_api")
+
+
+async def test_the_local_api_is_off_when_the_charger_answers_no_more(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    await Charger(client).set(LOCAL_API, False)
+    assert charger.was_set == [("hai", False)]
+    with pytest.raises(ResponseError):
+        await client.read()
+    with pytest.raises(ResponseError):
+        await Charger(client).set(LOCAL_API, True)
+
+
+async def test_a_login_on_the_local_api_locks_us_out(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    login = next(one for one in SWITCHES if one.name == "local_api_login")
+    charger.values["hsa"] = False
+    setting = asyncio.create_task(Charger(client).set(login, True))
+    while not charger.was_set:
+        await asyncio.sleep(0.001)
+    charger.answer = (401, "")
+    await setting
+
+
+async def test_a_local_api_that_stays_on_is_an_error(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.ignores.add("hai")
+    with pytest.raises(NotTakenError, match="local_api"):
+        await Charger(client).set(LOCAL_API, False)
+    await Charger(client).set(LOCAL_API, True)
+
+
+async def test_a_network_is_set_and_forgotten(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    one = Charger(client)
+    assert await one.read_networks() == ("Example network", *[""] * 9)
+    await one.set_network(3, "Garage", "my password")
+    assert (await one.read_networks())[:3] == ("Example network", "", "Garage")
+    await one.set_network(3, "")
+    assert (await one.read_networks())[:3] == ("Example network", "", "")
+    assert charger.was_set == [
+        ("wifis", [{}, {}, {"ssid": "Garage", "key": "my password"}]), ("delw", 2)]
+
+
+async def test_the_longest_network_fits_in_the_last_place(client: GoeClient) -> None:
+    await Charger(client).set_network(10, "n" * 32, "p" * 63)
+
+
+@pytest.mark.parametrize("place", [0, 11])
+async def test_there_is_no_such_place_for_a_network(
+        client: GoeClient, charger: SimulatedCharger, place: int) -> None:
+    with pytest.raises(NotPossibleError):
+        await Charger(client).set_network(place, "Garage")
+    assert charger.was_set == []
+
+
+async def test_a_network_that_is_not_kept_is_an_error_without_its_password(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.ignores.add("wifis")
+    with pytest.raises(NotTakenError) as raised:
+        await Charger(client).set_network(1, "Garage", "my password")
+    assert str(raised.value) == "network"
+
+
+async def test_networks_in_another_form_are_none(
+        client: GoeClient, charger: SimulatedCharger) -> None:
+    charger.values["wifis"] = [5, {"ssid": None}]
+    assert await Charger(client).read_networks() == ("", "")
+    charger.values["wifis"] = None
+    assert await Charger(client).read_networks() == ()
+
+
+async def test_a_card_is_given_its_number(client: GoeClient, charger: SimulatedCharger) -> None:
+    await Charger(client).set_card_number(2, "04A1B2C3")
+    assert charger.was_set == [("cards", [{}, {"rfid": "04A1B2C3"}])]
+    del charger.values["cards"]
+    charger.values["c1i"] = False
+    await Charger(client).set_card_number(2, "04A1B2C3")
+    assert charger.was_set[1:] == [("c1i", "04A1B2C3")]
+
+
+@pytest.mark.parametrize(("card", "number"), [(11, "04A1B2C3"), (0, "04A1B2C3"), (1, "my card"), (1, "")])
+async def test_a_card_number_that_cannot_be(
+        client: GoeClient, charger: SimulatedCharger, card: int, number: str) -> None:
+    with pytest.raises(NotPossibleError):
+        await Charger(client).set_card_number(card, number)
+    assert charger.was_set == []

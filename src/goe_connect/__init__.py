@@ -6,6 +6,7 @@ told to do in `ACTIONS`, and what else it tells in `DETAILS`.
 """
 from importlib.metadata import version as _installed_version
 
+from ._cars import CARS, Car, car, own_car
 from ._charger import Charger, Reading
 from ._client import (
     CannotConnectError,
@@ -47,6 +48,7 @@ from ._survey import compare_forms, forms, lacking, not_understood
 __version__ = _installed_version("goe_connect")
 __all__ = [
     "ACTIONS",
+    "CARS",
     "CHOICES",
     "DETAILS",
     "NUMBERS",
@@ -59,6 +61,7 @@ __all__ = [
     "Block",
     "CannotConnectError",
     "CarState",
+    "Car",
     "Charger",
     "ChargerError",
     "ChargerState",
@@ -88,6 +91,7 @@ __all__ = [
     "TimeSetting",
     "ValueChange",
     "ValueMatch",
+    "car",
     "changes",
     "compare_forms",
     "flatten",
@@ -97,6 +101,7 @@ __all__ = [
     "newest",
     "not_understood",
     "offered",
+    "own_car",
     "parse_state",
     "redact",
     "restless",
