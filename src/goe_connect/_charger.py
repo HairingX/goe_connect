@@ -21,6 +21,7 @@ from ._client import (
 from ._details import DETAILS
 from ._firmware import KEY as FIRMWARE_KEY
 from ._firmware import number, offered
+from ._live import LiveClient
 from ._plan import ChargingPlan
 from ._rules import MOST_RULES, Rule, rules
 from ._settings import (
@@ -71,15 +72,16 @@ LOOK_AFTER_START = 5.0
 
 @dataclass(frozen=True, kw_only=True, match_args=False)
 class Reading:
-    """A charger at one moment. Its state, status and plan come from the same answer."""
+    """A charger at one moment. Its state, status and plan come from the same answer, or from the
+    values as the live connection had them at that moment."""
 
     state: ChargerState
     status: ChargingStatus | None
     car_connected: bool | None
     """Whether a car is on the cable, also while the charger pretends to unplug it."""
     values: Mapping[str, object]
-    """The charger's own values, for a setting or a detail to read. Those the state does not use
-    are up to half a minute older."""
+    """The charger's own values, for a setting or a detail to read. Read over HTTP, those the
+    state does not use are up to half a minute older."""
 
     @property
     def plan(self) -> ChargingPlan | None:
@@ -91,9 +93,32 @@ class Reading:
 class Charger:
     """Reads a charger, works out what it is doing, and sets it."""
 
-    def __init__(self, client: GoeClient, *, clock: Callable[[], float] = monotonic) -> None:
-        """The charger the client reaches; `clock` counts seconds."""
-        self._client = client
+    def __init__(
+        self,
+        client: GoeClient | None = None,
+        *,
+        live: LiveClient | None = None,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        """The charger the clients reach; `clock` counts seconds.
+
+        Args:
+            client: asks the charger over HTTP. It is set through it when there is one.
+            live: follows the charger. While it has the charger's values they are read from it,
+                and the charger is not asked. A charger without the HTTP API is set through it.
+
+        Raises:
+            ValueError: neither is given.
+        """
+        if client is not None:
+            self._sets: GoeClient | LiveClient = client
+        elif live is not None:
+            self._sets = live
+        else:
+            raise ValueError("a charger needs a client")
+        self._asks = client is not None
+        """Whether the charger is set, and read without a live connection, over HTTP."""
+        self._live = live
         self._clock = clock
         self._tracker = StatusTracker()
         self._more: Mapping[str, object] = {}
@@ -108,7 +133,27 @@ class Charger:
     @property
     def host(self) -> str:
         """The charger's address, as it is reached."""
-        return self._client.host
+        return self._sets.host
+
+    @property
+    def live(self) -> bool:
+        """Whether readings come from the live connection now, and so are not asked for."""
+        return self._live is not None and self._live.ready
+
+    def listen(self, heard: Callable[[], None]) -> Callable[[], None]:
+        """Call `heard` when the live connection has a new value, and when it comes or is lost.
+
+        `update` then gives the charger as it is, without asking it. Without a live client
+        nothing is ever heard.
+
+        Returns:
+            What takes it away again.
+        """
+        return (lambda: None) if self._live is None else self._live.listen(heard)
+
+    def _reads(self) -> GoeClient | LiveClient:
+        """Where values are read now: the live connection while it has them."""
+        return self._live if self._live is not None and self._live.ready else self._sets
 
     async def update(self) -> Reading:
         """The charger as it is now.
@@ -116,24 +161,37 @@ class Charger:
         Raises:
             CannotConnectError: the charger could not be reached. Nothing older is given instead.
             ResponseError: what answered did not give a charger's values.
+            WrongPasswordError: the live connection is the only one, and its password is not taken.
         """
-        raw = await self._client.read(KEYS)
+        reads = self._reads()
+        if isinstance(reads, LiveClient):
+            # Every value is from the same moment, and none of them was asked for.
+            values = await reads.read()
+            state = self._state(values)
+        else:
+            raw = await reads.read(KEYS)
+            state = self._state(raw)
+            now, changes = self._clock(), self._changes
+            ran = raw.get("rbt")
+            # After a restart the moments that were read before are on another clock.
+            restarted = isinstance(ran, (int, float)) and ran < self._ran
+            self._ran = ran if isinstance(ran, (int, float)) else 0.0
+            if restarted or self._more_at is None or now - self._more_at >= MORE_EVERY:
+                self._more = await reads.read(MORE_KEYS)
+                self._more_at = now if changes == self._changes else None
+            values = {**self._more, **raw}
+        status = self._tracker.status(state)
+        return Reading(state=state, status=status, car_connected=self._tracker.car_connected,
+                       values=values)
+
+    @staticmethod
+    def _state(raw: Mapping[str, object]) -> ChargerState:
         state = parse_state(raw)
         if state.serial is None:
             raise NotAChargerError("the answer has no serial number, sse")
         if "car" not in raw:
             raise NotAChargerError("the answer has no car, as from another device of go-e's")
-        now, changes = self._clock(), self._changes
-        ran = raw.get("rbt")
-        # After a restart the moments that were read before are on another clock.
-        restarted = isinstance(ran, (int, float)) and ran < self._ran
-        self._ran = ran if isinstance(ran, (int, float)) else 0.0
-        if restarted or self._more_at is None or now - self._more_at >= MORE_EVERY:
-            self._more = await self._client.read(MORE_KEYS)
-            self._more_at = now if changes == self._changes else None
-        status = self._tracker.status(state)
-        return Reading(state=state, status=status, car_connected=self._tracker.car_connected,
-                       values={**self._more, **raw})
+        return state
 
     async def set[T](self, setting: Setting[T], value: T) -> None:
         """Set one thing, and see that the charger has it.
@@ -150,9 +208,10 @@ class Charger:
         async with self._setting:
             raw: Mapping[str, object] = {}
             if setting.needs:
-                raw = await self._client.read((*setting.needs, EVERY_CHARGER))
+                raw = await self._reads().read((*setting.needs, EVERY_CHARGER))
             there, wanted = setting.on(raw), setting.write(value, raw)
-            if setting.silences is not None and value == setting.silences:
+            # Over the live connection it goes on answering, and is seen to have taken it.
+            if setting.silences is not None and value == setting.silences and self._asks:
                 # It can stop answering before it has said yes.
                 with suppress(CannotConnectError):
                     await self._write(there.key, wanted)
@@ -164,7 +223,7 @@ class Charger:
 
     async def read_rules(self) -> tuple[Rule | None, ...] | None:
         """The rules of the scheduler of firmware 60 as they are now; None without the scheduler."""
-        return rules(await self._client.read((RULES, EVERY_CHARGER)))
+        return rules(await self._reads().read((RULES, EVERY_CHARGER)))
 
     async def set_car(self, wanted: Car) -> None:
         """Choose a car of `CARS`, and set what it needs: its lowest current, and how it is paused.
@@ -179,14 +238,14 @@ class Charger:
         if wanted not in CARS:
             raise NotPossibleError("car", "no_choice")
         async with self._setting:
-            raw = await self._client.read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
+            raw = await self._reads().read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
             if CAR_KEY not in raw:
                 raise NotPossibleError("car", "not_there")
             LOWEST_CURRENT.write(wanted.lowest_current, raw)
             values = with_it(wanted, car(raw))
             self._changes += 1
             self._sure_at, self._more_at = self._more_at, None
-            await self._client.write(values)
+            await self._sets.write(values)
             await self._taken(tuple(values), lambda now: all(
                 now.get(key) == value for key, value in values.items()), "car")
 
@@ -195,7 +254,7 @@ class Charger:
         until = self._clock() + TAKES
         while True:
             try:
-                await self._client.read((EVERY_CHARGER,))
+                await self._sets.read((EVERY_CHARGER,))
             except (CannotConnectError, ResponseError):
                 return
             if self._clock() >= until:
@@ -204,7 +263,7 @@ class Charger:
 
     async def read_networks(self) -> tuple[str, ...]:
         """The name of the Wi-Fi network in each of the charger's places, empty for none."""
-        found = (await self._client.read((NETWORKS, EVERY_CHARGER))).get(NETWORKS)
+        found = (await self._reads().read((NETWORKS, EVERY_CHARGER))).get(NETWORKS)
         places = cast(list[object], found) if isinstance(found, list) else []
         names = [cast(Mapping[str, object], place).get("ssid") if isinstance(place, dict) else None
                  for place in places]
@@ -254,7 +313,7 @@ class Charger:
             raise NotPossibleError("card", "wrong_form")
         async with self._setting:
             single = f"c{card - 1}i"
-            raw = await self._client.read(("cards", single, EVERY_CHARGER))
+            raw = await self._reads().read(("cards", single, EVERY_CHARGER))
             cards = raw.get("cards")
             if isinstance(cards, list) and 1 <= card <= len(cast(list[object], cards)):
                 await self._write("cards", only(card - 1, {"rfid": number}))
@@ -277,7 +336,7 @@ class Charger:
             NotTakenError: it said yes, and some seconds later still has other rules.
         """
         async with self._setting:
-            found = (await self._client.read((RULES, EVERY_CHARGER))).get(RULES)
+            found = (await self._reads().read((RULES, EVERY_CHARGER))).get(RULES)
             if not isinstance(found, list):
                 raise NotPossibleError("schedule", "not_there")
             wanted = list(cast(list[object], found))
@@ -293,7 +352,7 @@ class Charger:
     ) -> None:
         """Wait until the charger has what it was set to, and keep that for the next reading."""
         until = self._clock() + TAKES
-        while not done(now := await self._client.read(keys)):
+        while not done(now := await self._reads().read(keys)):
             if self._clock() >= until:
                 raise NotTakenError(what)
             await asyncio.sleep(LOOK_AGAIN)
@@ -304,7 +363,7 @@ class Charger:
         self._changes += 1
         # Until it is seen to be taken, nothing that was read before is sure.
         self._sure_at, self._more_at = self._more_at, None
-        await self._client.write({key: value})
+        await self._sets.write({key: value})
 
     async def run(self, action: Action) -> None:
         """Tell the charger to do something.
@@ -315,7 +374,7 @@ class Charger:
             RefusedError: the charger said no.
             NotTakenError: it did not start again within two minutes.
         """
-        raw = await self._client.read((action.key, "rbt"))
+        raw = await self._reads().read((action.key, "rbt"))
         there = action.on(raw)
         if not action.restarts:
             await self._write(there.key, there.sent())
@@ -336,7 +395,7 @@ class Charger:
             await asyncio.sleep(LOOK_AFTER_START)
             # It is off the network meanwhile.
             with suppress(CannotConnectError, ResponseError):
-                if done((await self._client.read((key,))).get(key)):
+                if done((await self._reads().read((key,))).get(key)):
                     return
         raise NotTakenError(what)
 
@@ -351,7 +410,7 @@ class Charger:
             RefusedError: the charger said no.
             NotTakenError: a quarter of an hour later it does not run it.
         """
-        name = offered(await self._client.read((FIRMWARE_KEY,))).get(version)
+        name = offered(await self._reads().read((FIRMWARE_KEY,))).get(version)
         if name is None:
             raise NotPossibleError("firmware", "not_there")
         await self._write("oct", name)
@@ -371,9 +430,9 @@ class Charger:
             battery: given by the house's battery; below 0 while it charges.
         """
         power = {"pGrid": grid, "pPv": solar, "pAkku": battery}
-        await self._client.write({
+        await self._sets.write({
             "ids": {key: float(value) for key, value in power.items() if value is not None}})
 
     async def read_everything(self) -> Mapping[str, object]:
         """Every value the charger has, also those not known here, in the charger's own form."""
-        return await self._client.read()
+        return await self._reads().read()
