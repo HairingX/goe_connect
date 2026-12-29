@@ -91,6 +91,10 @@ go-eCharger-API-v2.
 
 - `nmo` is Norway mode: `true` switches the ground check off (stated). It counts after a restart
   (reported, #165). It and the limits of the grid are marked as the electrician's.
+- `ct` is the car, by names of go-e's app. The app sets `mca`, `acp`, `su`, `mcpd` and `psm` with it
+  (reported by one who watched it, ha-goecharger-api2; the values for `SkodaEnyaq` measured the same on
+  a V5, but for `psm`, which its owner had set). Here `psm`, the phases, is changed only for the car
+  that has one phase. Firmware 54 refused some of the names (reported, #86).
 - `hai` `false` switches off the API this is sent over; then the charger answers 404 (stated, #294).
   It can only be switched on again in go-e's app.
 - `wifis` takes `[{}, {"ssid": "", "key": ""}]` for the second network, and `delw` 0 to 9 forgets one
@@ -157,6 +161,9 @@ go-e calls it `nextTripPlanData` and explains none of it.
   first and dearest (measured).
 - The charger works its decision out again every second and does not promise the plan (stated, #260).
 - It is given in other modes and without a car too, but only counts in the ready-by mode.
+
+- `inva`, `mcca`, `mlra`, `ocppca`, `ocppaa`, `ocpplea`, `scaa` and `lcs`, which go-e calls ages, are taken
+  to be moments on the clock of `rbt`, as `lwf` and `clea` were measured to be (assumed).
 
 ## Where go-e's lists disagree
 

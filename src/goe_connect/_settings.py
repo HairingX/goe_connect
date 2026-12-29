@@ -596,7 +596,6 @@ CARDS = 10
 
 TEXTS: tuple[TextSetting, ...] = (
     TextSetting(name="name", key="fna", pattern=r"[^\x00-\x1f]+"),
-    TextSetting(name="car_type", key="ct"),
     TextSetting(name="time_zone_name", key="tzt"),
     TextSetting(name="hotspot_name", key="wan", pattern=r"[^\x00-\x1f]+", longest=32),
     TextSetting(name="ocpp_tariff_text", key="ocpptt", longest=200),

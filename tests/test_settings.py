@@ -74,7 +74,9 @@ def test_what_is_private_is_not_among_what_is_shown() -> None:
     assert all(one.private for one in PRIVATE_TEXTS)
     # The charger's and the cards' names, and what a tariff says, are the owner's own to show.
     assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt", "wan"}
-    assert {one.key for one in DETAILS if one.key in PRIVATE} == {"cards"}
+    # Of these only how many, a channel or whether there is an error text is given.
+    assert {one.key for one in DETAILS if one.key in PRIVATE} == {
+        "cards", "ccw", "scan", "ctrls", "mlr", "ocpple", "cle", "dsrc"}
 
 
 @pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
@@ -262,7 +264,7 @@ def test_every_detail_is_read_or_not_given(detail: Detail) -> None:
         inner = raw.get(detail.key) if not detail.path else None
         assert inner is None or not detail.exists(raw)
     else:
-        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str}.get(
+        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str, Kind.TEXT: str}.get(
             detail.kind, float))
 
 
@@ -465,3 +467,11 @@ def test_a_number_is_read_as_it_was_set_and_not_as_the_charger_keeps_it() -> Non
     assert NUMBER["price_limit"].read({"awp": 45.119998931}) == 45.12
     # What is really between two steps is left as it is.
     assert NUMBER["energy_to_charge"].read({"ate": 8084}) == 8.084
+
+
+def test_a_list_is_counted_and_a_text_is_given_when_there_is_one() -> None:
+    assert DETAIL["networks_in_reach"].read({"scan": [1, 2, 3]}) == 3
+    assert DETAIL["networks_in_reach"].read({"scan": None}) is None
+    assert [DETAIL["network_route"].read({"nif": value}) for value in ("st", "", None)] == [
+        "st", None, None]
+    assert DETAIL["wifi_bandwidth"].read({"wbw": 1}) == 20
