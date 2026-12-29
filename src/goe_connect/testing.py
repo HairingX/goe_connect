@@ -77,6 +77,8 @@ class SimulatedCharger:
         self.answers: tuple[str, ...] = ("value",)
         """What it answers when it is set over the websocket: `value` for the value's own
         request, `envelope` for the signed message around it."""
+        self.takes_connections = True
+        """Whether it takes a websocket connection; one that does not still answers over HTTP."""
         self.connections = 0
         """How many websocket connections it has taken."""
         self._sockets: set[web.WebSocketResponse] = set()
@@ -124,7 +126,9 @@ class SimulatedCharger:
     async def _tell(self, changes: Mapping[str, object]) -> None:
         await self.send(json.dumps({"type": "deltaStatus", "status": changes}))
 
-    async def _live(self, request: web.Request) -> web.WebSocketResponse:
+    async def _live(self, request: web.Request) -> web.StreamResponse:
+        if not self.takes_connections:
+            return web.Response(status=503)
         socket = web.WebSocketResponse(timeout=CLOSES)
         await socket.prepare(request)
         self.connections += 1

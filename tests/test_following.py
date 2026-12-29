@@ -219,6 +219,16 @@ async def test_a_charger_off_the_network_cannot_be_reached(
     assert follower._task is None
 
 
+async def test_a_charger_that_takes_no_live_connection_still_answers_over_http(
+    follower: LiveClient, charger: SimulatedCharger, session: aiohttp.ClientSession
+) -> None:
+    charger.takes_connections = False
+    with pytest.raises(CannotConnectError):
+        await follower.start()
+    assert charger.connections == 0
+    assert (await Charger(GoeClient(session, charger.host)).update()).state.serial == SERIAL
+
+
 async def test_a_charger_that_does_not_answer_in_time_cannot_be_reached(
     session: aiohttp.ClientSession
 ) -> None:
