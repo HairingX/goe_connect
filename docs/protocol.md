@@ -160,16 +160,22 @@ The library reads the values only once the last part of `fullStatus` has come, a
 away when the connection ends or nothing was sent for 15 seconds. The other projects wait 30 to 50
 seconds; 15 was chosen so that a connection that hangs does not show old values for long.
 
+A lost connection is made again after 5 seconds, and after twice as long each time it fails, up to
+5 minutes. The pause starts over only after a connection that held its values for a minute, so a
+charger that takes the login and ends the connection is asked less and less often. Both numbers are
+this library's own choice.
+
 **Not known, and to be measured on a real charger before the websocket is relied on:**
 
 - Whether every value of `GET /api/status` is in `fullStatus`. The library reads a followed charger
-  from the websocket alone.
+  from the websocket alone. `LiveClient.full_status_keys` names what the last one had.
 - The longest silence of a healthy charger, with and without a car. If it is longer than 15 seconds,
-  the library reconnects needlessly.
+  the library reconnects needlessly. `LiveClient.longest_silence` keeps it.
 - Which `requestId` the answer to a signed message carries. B's description shows the number
   itself, A found that an answer with `<number>sm` can come first and says nothing of the value, and
   C takes either. The library waits for the number itself; a yes with `sm` alone counts after 3
-  seconds, and `Charger.set` then still reads the value back.
+  seconds, and `Charger.set` then still reads the value back. `LiveClient.writes_answered`,
+  `writes_answered_around` and `writes_unanswered` count which of them a charger does.
 - Binary frames. A reads them as MessagePack and C as JSON; B knows only text. The library reads a
   binary frame as JSON and counts what it cannot read in `LiveClient.not_understood`: a charger
   that sends its values another way never becomes ready, and the error says how many frames

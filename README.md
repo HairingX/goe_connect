@@ -79,10 +79,14 @@ async def follow(session: aiohttp.ClientSession) -> None:
   followed without.
 - `start()` returns when every value is there, or raises: `CannotConnectError`, `WrongPasswordError`,
   or `ResponseError` for a charger that connects and does not send its values.
-- A connection that is lost, or silent for 15 seconds, is made again by itself. Its values are
+- A connection that is lost, or silent for 15 seconds, is made again by itself: after 5 seconds, and
+  after twice as long each time until one has held for a minute, up to 5 minutes. Its values are
   thrown away at once: `update()` then asks over HTTP, as without a `LiveClient`, and with a
   `LiveClient` alone it raises `CannotConnectError`. Nothing old is ever given as new.
 - A password that is no longer taken ends the following; `update()` and `set()` go on over HTTP.
+- What a charger does on the websocket can be read from the client: `longest_silence`,
+  `not_understood`, `writes_answered`, `writes_answered_around`, `writes_unanswered` and
+  `full_status_keys`. None of them holds a value of the charger.
 - With a `GoeClient` the charger is set over HTTP, and the change is seen on the websocket. With a
   `LiveClient` alone, as for a charger without the HTTP API, it is set over the websocket.
 

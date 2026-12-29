@@ -176,6 +176,22 @@ async def test_values_that_come_in_parts_are_complete_before_it_is_ready(
     charger.parts = 6
     await follower.start()
     assert await follower.read() == charger.values
+    assert follower.full_status_keys == tuple(sorted(charger.values))
+
+
+async def test_the_names_of_the_full_status_do_not_follow_what_comes_later(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    await follower.start()
+    follower.listen(heard)
+    named = follower.full_status_keys
+    await charger.push({"new_value": 1})
+    await heard.more()
+    assert "new_value" in await follower.read()
+    assert follower.full_status_keys == named
+    await follower.stop()
+    assert follower.full_status_keys == named
 
 
 async def test_a_charger_that_never_sends_the_last_part_is_an_error(
@@ -457,11 +473,29 @@ async def test_a_charger_that_goes_silent_counts_as_lost(
         following.listen(heard)
         await heard.more()
         await until(lambda: charger.connections >= 2)
+        assert following.longest_silence >= 0.05
     finally:
         await following.stop()
 
 
-async def test_the_pause_grows_until_a_connection_has_the_values_again(
+async def test_the_longest_silence_between_two_messages_is_kept(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    heard = Heard()
+    await follower.start()
+    follower.listen(heard)
+    assert follower.longest_silence == 0.0
+    await asyncio.sleep(0.05)
+    await charger.push({"amp": 7})
+    await heard.more()
+    longest = follower.longest_silence
+    assert 0.05 <= longest < 5
+    await charger.push({"amp": 8})
+    await heard.more(1)
+    assert follower.longest_silence == longest
+
+
+async def test_the_pause_grows_while_no_connection_has_the_values(
     session: aiohttp.ClientSession, charger: SimulatedCharger
 ) -> None:
     following = LiveClient(session, charger.host, timeout=0.05)
@@ -473,9 +507,29 @@ async def test_the_pause_grows_until_a_connection_has_the_values_again(
         assert not following.ready
         charger.opens_with = None
         await until(lambda: following.ready)
-        assert following._pause == 0.01
     finally:
         await following.stop()
+
+
+async def test_a_charger_that_ends_each_connection_after_the_login_is_asked_less_often(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    await follower.start()
+    for connections, pause in ((2, 0.02), (3, 0.04), (4, 0.04)):
+        await charger.drop()
+        await until(lambda: charger.connections == connections and follower.ready)
+        assert follower._pause == pause
+
+
+async def test_after_a_connection_that_held_the_pause_starts_over(
+    follower: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "STEADY", 0.0)
+    await follower.start()
+    for connections in (2, 3, 4):
+        await charger.drop()
+        await until(lambda: charger.connections == connections and follower.ready)
+        assert follower._pause == 0.02
 
 
 async def test_an_unexpected_fault_is_logged_and_the_connection_is_made_again(
@@ -516,6 +570,8 @@ async def test_a_value_is_set_and_is_there(follower: LiveClient, charger: Simula
     await follower.start()
     await follower.write({"amp": 10, "fna": "Garage"})
     assert charger.was_set == [("amp", 10), ("fna", "Garage")]
+    assert (follower.writes_answered, follower.writes_answered_around,
+            follower.writes_unanswered) == (2, 0, 0)
     assert await follower.read(["amp", "fna"]) == {"amp": 10, "fna": "Garage"}
 
 
@@ -540,6 +596,8 @@ async def test_a_charger_that_does_not_answer_a_value_in_time_is_an_error(
         with pytest.raises(CannotConnectError, match="no answer"):
             await following.write({"amp": 10})
         assert following._waiting == {}
+        assert (following.writes_answered, following.writes_answered_around,
+                following.writes_unanswered) == (0, 0, 1)
     finally:
         await following.stop()
 
@@ -603,6 +661,8 @@ async def test_a_yes_to_the_signed_message_alone_counts_after_a_while(
     try:
         await secured.write({"amp": 10})
         assert charger.was_set == [("amp", 10)]
+        assert (secured.writes_answered, secured.writes_answered_around,
+                secured.writes_unanswered) == (0, 1, 0)
     finally:
         await secured.stop()
 
@@ -615,6 +675,7 @@ async def test_a_signature_that_is_not_taken_is_a_refusal(
         with pytest.raises(RefusedError, match="Wrong signature"):
             await secured.write({"amp": 10})
         assert charger.was_set == []
+        assert (secured.writes_answered, secured.writes_answered_around) == (0, 1)
     finally:
         await secured.stop()
 
@@ -629,9 +690,10 @@ async def test_a_yes_that_comes_after_the_wait_is_over_changes_nothing(
     settle = secured._settle
 
     def seen(
-        answer: asyncio.Future[Mapping[str, object]], message: Mapping[str, object]
+        answer: asyncio.Future[Mapping[str, object]], message: Mapping[str, object],
+        around: bool,
     ) -> None:
-        settle(answer, message)
+        settle(answer, message, around)
         settled.append(answer.done())
 
     monkeypatch.setattr(secured, "_settle", seen)

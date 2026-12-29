@@ -40,6 +40,11 @@ FIRST_PAUSE = 5.0
 LONGEST_PAUSE = 300.0
 """Seconds between tries at most."""
 
+STEADY = 60.0
+"""Seconds a connection has to hold its values before the pause starts from the first one again.
+A charger that takes the login and ends the connection right after is then asked less and less
+often, and one that was followed for a minute and is lost once is back within seconds."""
+
 AFTER_ENVELOPE = 3.0
 """Seconds the charger gets to answer a value, once it has said yes to the message around it."""
 
@@ -164,8 +169,22 @@ class LiveClient:
         self._asked = 0
         self._waiting: dict[str, asyncio.Future[Mapping[str, object]]] = {}
         self._pause = FIRST_PAUSE
+        self._frame_at = 0.0
+        """When the last frame came, on the loop's clock."""
+        self._arriving: set[str] = set()
+        """The values the parts of a full status have named so far."""
         self.not_understood = 0
         """How many frames the charger sent that could not be read. They are left out."""
+        self.longest_silence = 0.0
+        """The most seconds between two frames while the connection had its values."""
+        self.writes_answered = 0
+        """How many values the charger answered by their own number."""
+        self.writes_answered_around = 0
+        """How many it answered only by the number of the signed message around them."""
+        self.writes_unanswered = 0
+        """How many it did not answer in time."""
+        self.full_status_keys: tuple[str, ...] = ()
+        """The names of the values in the last complete full status, without what changed since."""
 
     @property
     def host(self) -> str:
@@ -195,7 +214,8 @@ class LiveClient:
         """Connect, log in and wait for the charger's values; then keep the connection.
 
         A connection that is lost later is made again by itself, after 5 seconds and then after
-        twice as long each time, up to 5 minutes. A password that is no longer taken ends that.
+        twice as long each time, up to 5 minutes; after a connection that held for a minute it is
+        5 seconds again. A password that is no longer taken ends that.
 
         Raises:
             CannotConnectError: the charger could not be reached. Nothing keeps trying.
@@ -284,6 +304,7 @@ class LiveClient:
             async with asyncio.timeout(self._timeout):
                 return await answer
         except TimeoutError as err:
+            self.writes_unanswered += 1
             raise CannotConnectError(f"no answer within {self._timeout:g} s") from err
         finally:
             del self._waiting[number]
@@ -330,6 +351,7 @@ class LiveClient:
         except (aiohttp.ClientError, OSError, ValueError) as err:
             # The error is named without its text, which can hold what was sent.
             raise CannotConnectError(type(err).__name__) from err
+        clock, since = asyncio.get_running_loop().time, None
         try:
             try:
                 async with asyncio.timeout(self._timeout):
@@ -339,13 +361,15 @@ class LiveClient:
                 raise ResponseError(
                     f"no values within {self._timeout:g} s, and {self.not_understood} frames "
                     "that could not be read") from err
-            self._socket, self._pause = socket, FIRST_PAUSE
+            self._socket, since = socket, clock()
             if not first.done():
                 first.set_result(None)
             self._tell()
             while True:
                 await self._take(socket, self._quiet)
         finally:
+            if since is not None and clock() - since >= STEADY:
+                self._pause = FIRST_PAUSE
             # Before the goodbye, which a charger that is gone is waited for.
             self._lost()
             with suppress(TimeoutError):
@@ -354,10 +378,15 @@ class LiveClient:
 
     async def _take(self, socket: aiohttp.ClientWebSocketResponse, wait: float | None) -> None:
         """Receive one frame and do what it says."""
+        clock = asyncio.get_running_loop().time
         try:
             frame = await socket.receive(wait)
         except TimeoutError as err:
+            self.longest_silence = max(self.longest_silence, clock() - self._frame_at)
             raise CannotConnectError(f"nothing was sent for {wait:g} s") from err
+        if wait is not None:
+            self.longest_silence = max(self.longest_silence, clock() - self._frame_at)
+        self._frame_at = clock()
         if frame.type is aiohttp.WSMsgType.TEXT:
             text = cast(str, frame.data)
         elif frame.type is aiohttp.WSMsgType.BINARY:
@@ -386,10 +415,13 @@ class LiveClient:
             await self._log_in(socket, message)
         elif kind == "authError":
             raise WrongPasswordError("the charger did not take the password")
-        elif kind in ("fullStatus", "deltaStatus"):
+        elif kind == "deltaStatus":
             self._merge(message.get("status"))
-            if kind == "fullStatus" and message.get("partial") is not True:
+        elif kind == "fullStatus":
+            self._arriving.update(self._merge(message.get("status")))
+            if message.get("partial") is not True:
                 self._complete = True
+                self.full_status_keys, self._arriving = tuple(sorted(self._arriving)), set()
         elif kind == "response":
             self._answered(message)
 
@@ -412,16 +444,15 @@ class LiveClient:
             "type": "auth", "token3": token3,
             "hash": login_hash(token1, token2, token3, self._hashed)})
 
-    def _merge(self, status: object) -> None:
-        """Take the values of a message, and tell when one of them is new."""
-        if not isinstance(status, dict):
-            return
-        new = cast(dict[str, object], status)
+    def _merge(self, status: object) -> Mapping[str, object]:
+        """Take the values of a message, tell when one of them is new, and give what it had."""
+        new = cast(dict[str, object], status) if isinstance(status, dict) else {}
         changed = any(key not in self._values or self._values[key] != value
                       for key, value in new.items())
         self._values.update(new)
         if changed and self.ready:
             self._tell()
+        return new
 
     def _answered(self, message: Mapping[str, object]) -> None:
         """Give the charger's answer to the value that waits for it."""
@@ -429,25 +460,32 @@ class LiveClient:
         answer = self._waiting.get(asked.removesuffix("sm"))
         if answer is None:
             return
-        if asked.endswith("sm") and message.get("success") is True:
+        around = asked.endswith("sm")
+        if around and message.get("success") is True:
             # A yes to the message around the value: the answer to the value itself may follow.
-            asyncio.get_running_loop().call_later(AFTER_ENVELOPE, self._settle, answer, message)
+            asyncio.get_running_loop().call_later(
+                AFTER_ENVELOPE, self._settle, answer, message, around)
             return
-        self._settle(answer, message)
+        self._settle(answer, message, around)
 
     def _settle(
-        self, answer: asyncio.Future[Mapping[str, object]], message: Mapping[str, object]
+        self, answer: asyncio.Future[Mapping[str, object]], message: Mapping[str, object],
+        around: bool,
     ) -> None:
         if answer.done():
             return
         answer.set_result(message)
+        if around:
+            self.writes_answered_around += 1
+        else:
+            self.writes_answered += 1
         if message.get("success") is True:
             self._merge(message.get("status"))
 
     def _lost(self) -> None:
         """Throw away what the connection gave, as nothing of it is known to hold any longer."""
         was_ready = self.ready
-        self._socket, self._complete, self._values = None, False, {}
+        self._socket, self._complete, self._values, self._arriving = None, False, {}, set()
         for answer in self._waiting.values():
             if not answer.done():
                 answer.set_exception(CannotConnectError("the connection was lost"))
