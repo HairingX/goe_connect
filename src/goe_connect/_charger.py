@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
@@ -166,11 +166,12 @@ class Charger:
         """The rules of the scheduler of firmware 60 as they are now; None without the scheduler."""
         return rules(await self._client.read((RULES, EVERY_CHARGER)))
 
-    async def set_car(self, wanted: Car, own_cars: Iterable[Car] = ()) -> None:
+    async def set_car(self, wanted: Car, before: Car | None = None) -> None:
         """Choose the car, and set what it needs: its lowest current, and how it is paused.
 
         Args:
-            own_cars: the cars the owner has described, to know the one that was chosen before.
+            before: the car that was chosen, when it is one of the owner's own, which the charger
+                cannot tell from the standard car.
 
         Raises:
             NotPossibleError: this charger does not know cars, or may not go as low as the car's
@@ -183,7 +184,7 @@ class Charger:
             if CAR_KEY not in raw:
                 raise NotPossibleError("car", "not_there")
             LOWEST_CURRENT.write(wanted.lowest_current, raw)
-            values = with_it(wanted, car(raw, own_cars))
+            values = with_it(wanted, before or car(raw))
             self._changes += 1
             self._sure_at, self._more_at = self._more_at, None
             await self._client.write(values)

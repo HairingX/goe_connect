@@ -10,6 +10,7 @@ from goe_connect import (
     NotPossibleError,
     NotTakenError,
     car,
+    fits,
     own_car,
     redact,
     secrets,
@@ -92,10 +93,19 @@ async def test_the_car_shows_in_the_next_reading(
 def test_an_owner_describes_a_car_of_their_own() -> None:
     mine = own_car("  Enyaq 2027 ", lowest_current=8, pause=60, woken=True)
     assert (mine.name, mine.own, mine.lowest_current, mine.pause, mine.woken) == (
-        "Enyaq 2027", "Enyaq 2027", 8, 60, True)
-    assert car({"ct": "enyaq 2027"}, [mine]) is mine
-    assert car({"ct": "Enyaq 2027"}) is None
-    assert car({"ct": "SkodaEnyaq"}, [mine]) == CAR["skoda_enyaq"]
+        "Enyaq 2027", "default", 8, 60, True)
+
+
+def test_a_car_fits_a_charger_that_has_all_of_it() -> None:
+    mine = own_car("Enyaq 2027", lowest_current=8, pause=60, woken=True)
+    raw: dict[str, object] = {"ct": "default", "mca": 8, "acp": True, "su": True, "mcpd": 60_000, "psm": 2}
+    assert fits(mine, raw)
+    assert not fits(CAR["standard"], raw)
+    assert not fits(mine, raw | {"mcpd": 0})
+    assert not fits(mine, raw | {"ct": "SkodaEnyaq"})
+    one = own_car("One phase", one_phase=True)
+    assert fits(one, {"ct": "default", "mca": 6, "acp": True, "su": False, "mcpd": 0, "psm": 1})
+    assert not fits(one, {"ct": "default", "mca": 6, "acp": True, "su": False, "mcpd": 0, "psm": 2})
 
 
 @pytest.mark.parametrize(("name", "numbers", "field", "reason"), [
@@ -110,11 +120,15 @@ def test_a_car_that_cannot_be(name: str, numbers: dict[str, int], field: str, re
     assert raised.value.reason == reason
 
 
-async def test_a_car_of_ones_own_is_set_by_its_name(
+async def test_a_car_of_ones_own_is_the_standard_car_to_the_charger(
         client: GoeClient, charger: SimulatedCharger) -> None:
-    await Charger(client).set_car(own_car("Enyaq 2027", pause=60, woken=True))
+    """go-e's app stops working on a charger whose car has a name the app does not know."""
+    mine = own_car("Enyaq 2027", pause=60, woken=True)
+    await Charger(client).set_car(mine)
     assert dict(charger.was_set) == {
-        "ct": "Enyaq 2027", "mca": 6, "acp": True, "su": True, "mcpd": 60_000}
+        "ct": "default", "mca": 6, "acp": True, "su": True, "mcpd": 60_000}
+    assert car(charger.values) == CAR["standard"]
+    assert fits(mine, charger.values)
 
 
 async def test_a_car_is_not_given_a_lowest_current_above_what_the_charger_may_give(
@@ -131,9 +145,9 @@ async def test_the_phases_are_set_free_after_a_one_phase_car_of_ones_own(
     mine = own_car("My one-phase car", one_phase=True)
     one = Charger(client)
     charger.values["psm"] = 2
-    await one.set_car(mine, [mine])
+    await one.set_car(mine)
     assert charger.values["psm"] == 1
-    await one.set_car(CAR["skoda_enyaq"], [mine])
+    await one.set_car(CAR["skoda_enyaq"], mine)
     assert charger.values["psm"] == 0
 
 

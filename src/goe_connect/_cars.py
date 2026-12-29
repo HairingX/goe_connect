@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ._settings import NotPossibleError
@@ -29,8 +29,11 @@ class Car:
     """Whether it can charge on one phase only."""
 
 
+STANDARD = "default"
+"""The charger's name for a car that is not in the list."""
+
 CARS: tuple[Car, ...] = (
-    Car(name="standard", own="default", woken=False),
+    Car(name="standard", own=STANDARD, woken=False),
     Car(name="citroen_c_zero", own="citroenCZero"),
     Car(name="cupra_born", own="cupraBornStandard"),
     Car(name="cupra_born_alternative", own="cupraBornAlternative", pause=120),
@@ -63,7 +66,8 @@ def own_car(
 ) -> Car:
     """A car its owner describes, for one that is not in the list or behaves otherwise.
 
-    The name is what the charger is given.
+    To the charger it is the standard car with other values: go-e's app stops working on a
+    charger whose car has a name the app does not know. The name is the owner's alone.
 
     Raises:
         NotPossibleError: the name is empty, too long or that of a car in the list, or a number is
@@ -80,7 +84,7 @@ def own_car(
         raise NotPossibleError("lowest_current", "out_of_range", low=6, high=32)
     if not 0 <= pause <= LONGEST_PAUSE:
         raise NotPossibleError("pause", "out_of_range", low=0, high=LONGEST_PAUSE)
-    return Car(name=name, own=name, lowest_current=lowest_current, can_pause=can_pause,
+    return Car(name=name, own=STANDARD, lowest_current=lowest_current, can_pause=can_pause,
                woken=woken, pause=pause, one_phase=one_phase)
 
 
@@ -90,13 +94,18 @@ def is_own(raw: Mapping[str, object]) -> bool:
     return isinstance(own, str) and bool(own) and car(raw) is None
 
 
-def car(raw: Mapping[str, object], own_cars: Iterable[Car] = ()) -> Car | None:
-    """The car that is chosen, of the list and of `own_cars`; None for one that is in neither."""
+def car(raw: Mapping[str, object]) -> Car | None:
+    """The car of go-e's list that is chosen; None for a name that is not in it."""
     own = raw.get(KEY)
     if own == "":
         return CARS[0]
-    return next((each for each in (*CARS, *own_cars)
+    return next((each for each in CARS
                  if isinstance(own, str) and own.casefold() == each.own.casefold()), None)
+
+
+def fits(wanted: Car, raw: Mapping[str, object]) -> bool:
+    """Whether the charger has the name and every value of this car, as after it was chosen."""
+    return all(raw.get(key) == value for key, value in with_it(wanted, wanted).items())
 
 
 def with_it(wanted: Car, before: Car | None) -> dict[str, object]:
