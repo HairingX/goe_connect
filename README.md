@@ -48,6 +48,10 @@ charger itself does not.
 
 - `Reading.status` tells waiting for cheaper power from done. The charger's own car state says
   "complete" for both.
+- `Reading.prices` is the charger's own list of prices, which it plans by: a `Price` with
+  `start`, `end` and `price` for each hour or quarter that is not over, in the unit of the tariff.
+  The charger only sends it over the live connection, so it is None in a reading over HTTP. When
+  the last one ends tells whether the charger has the next day's prices yet.
 - `Reading.plan` is the charger's own plan in the ready-by mode, Daily Trip in go-e's app: the
   hours it has chosen, how long it means to charge, and the deadline.
 - A value the charger did not give is `None`. Nothing from an earlier reading is filled in.

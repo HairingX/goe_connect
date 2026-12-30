@@ -24,6 +24,7 @@ from ._firmware import KEY as FIRMWARE_KEY
 from ._firmware import number, offered
 from ._live import LiveClient
 from ._plan import ChargingPlan
+from ._prices import PRICE_LIST, Price, parse_prices
 from ._rules import MOST_RULES, Rule, rules
 from ._settings import (
     ACTIONS,
@@ -112,6 +113,13 @@ class Reading:
         """The charger's plan while it counts: with a car on the cable that is not done."""
         counts = self.car_connected and self.status is not ChargingStatus.DONE
         return self.state.plan if counts else None
+
+    @property
+    def prices(self) -> tuple[Price, ...] | None:
+        """The prices the charger has now and plans by, the earliest first. Those that are over
+        are not among them. None in a reading over HTTP: the charger only sends them over the
+        live connection."""
+        return parse_prices(self.values.get(PRICE_LIST))
 
 
 class Charger:

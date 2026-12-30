@@ -1458,3 +1458,20 @@ async def test_the_networks_in_reach_are_not_compared(
     now[0] += charger_module.CHECK_AGAIN
     await followed.update()
     assert followed.live and followed.live_differs == () and followed.live_fault is None
+
+
+async def test_a_reading_over_http_has_no_prices_and_a_followed_one_has_those_that_were_sent(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    prices = [{"start": 1798653600, "end": 1798657200, "marketprice": 111.9598007}]
+    assert (await Charger(client).update()).prices is None
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.update()
+    # Only sent, as a charger does: it does not answer with them over HTTP.
+    await charger.send(json.dumps({"type": "deltaStatus", "status": {"awpl": prices}}))
+    await until(lambda: "awpl" in follower._values)
+    reading = await followed.update()
+    assert followed.live and reading.prices is not None
+    assert [(price.start.timestamp(), price.end.timestamp(), price.price)
+            for price in reading.prices] == [(1798653600, 1798657200, 111.9598007)]
