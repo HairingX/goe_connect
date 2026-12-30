@@ -137,6 +137,12 @@ inside. What only one of them reports is named so.
   the zero byte). What is sent to the charger is JSON text (A, on that same charger; B and C write
   JSON text too). The library reads binary frames as MessagePack, with or without the zero byte, and
   text frames as JSON. Version 0.4.0rc1 read only JSON and could not connect to that charger.
+- **A number with decimals is not the same number over the websocket as over HTTP.** HTTP writes it
+  in 10 digits (measured on that charger: all 13 such numbers of `GET /api/status`, 10 of them of a
+  number of 32 bits, as 71.27127838); the websocket sends the number itself (71.27127838134766).
+  The library rounds what the websocket sends to 10 digits. Version 0.4.0rc2 did not, found `awcp`,
+  `fhz`, `nrg`, `rmaf`, `rmav`, `rmif`, `rsrr`, `ufa`, `wh` and `who` to differ from HTTP, and read
+  from HTTP only. `scan` differed too, and why is not known.
 - The charger starts with `hello`: `serial`, `devicetype`, `version`, and `secured`, whether what is
   set has to be signed (A, B, C). A charger with a password then sends `authRequired` with `token1`,
   `token2` and, on newer firmware, `hash`, the kind of password hash: `pbkdf2` or `bcrypt` (A, C).

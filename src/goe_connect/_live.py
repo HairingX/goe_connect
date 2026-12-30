@@ -34,6 +34,13 @@ from ._client import (
 _LOGGER = logging.getLogger(__name__)
 
 
+DIGITS = 10
+"""The digits the charger writes a number with decimals in over HTTP. Measured 2026-12-30 on a
+go-eCharger_V5 with firmware 59.4: all 13 such numbers of `GET /api/status` were their value in
+10 digits, 10 of them of a number of 32 bits. The websocket sends the number itself, which made
+each of them another number than HTTP gave, and the comparison of the two find a difference."""
+
+
 def from_messagepack(frame: bytes) -> object:
     """What a binary frame of the charger says.
 
@@ -41,7 +48,8 @@ def from_messagepack(frame: bytes) -> object:
     MessagePack with one zero byte before it, also when it is written to in JSON text. Another
     project reads frames without that byte as well, which is not measured here.
 
-    Texts the charger sends as bytes are made texts, and NaN and Infinity are None, so that what
+    Texts the charger sends as bytes are made texts, and NaN and Infinity are None. A number with
+    decimals is rounded to `DIGITS` digits, which is how the charger writes it over HTTP. So what
     comes out is what `from_json` gives for the same message.
 
     Raises:
@@ -61,7 +69,7 @@ def _plain(value: object) -> object:
     if isinstance(value, bytes):
         return value.decode(errors="replace")
     if isinstance(value, float):
-        return value if math.isfinite(value) else None
+        return float(f"{value:.{DIGITS}g}") if math.isfinite(value) else None
     if isinstance(value, dict):
         return {key if isinstance(key, str) else str(_plain(key)): _plain(each)
                 for key, each in cast(dict[object, object], value).items()}
