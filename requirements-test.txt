@@ -4,3 +4,4 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 pyright==1.1.414
+msgpack-types==0.8.0

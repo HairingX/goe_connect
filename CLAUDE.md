@@ -34,8 +34,9 @@ Home Assistant integration `ha_goe_connect` is built on it.
 - `example.json` is a real charger's answer with the private values replaced.
 - The live tests (`tests/test_live_*.py`) only read: they never call `/api/set`.
 - Every branch of the package is covered too, not only every line (`branch = true`).
-- aiohttp and bcrypt are the only runtime dependencies, and nothing is imported from Home
-  Assistant. bcrypt is there for the websocket's password on the newer chargers.
+- aiohttp, bcrypt and msgpack are the only runtime dependencies, and nothing is imported from Home
+  Assistant. bcrypt is there for the websocket's password on the newer chargers, msgpack because
+  the charger sends its websocket messages as MessagePack.
 - The integration `HairingX/ha_goe_connect` is developed together with this library on a branch of
   the same name in each repository: its CI then tests with this library's branch.
 

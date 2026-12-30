@@ -35,6 +35,8 @@ dependencies = [
     "aiohttp>=3.10",
     # The newer chargers hash their websocket's password with it.
     "bcrypt>=4.0",
+    # The charger sends its websocket messages as MessagePack.
+    "msgpack>=1.0",
 ]
 
 [project.urls]

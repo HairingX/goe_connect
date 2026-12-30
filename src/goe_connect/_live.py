@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import secrets
 import traceback
 from collections.abc import Callable, Iterable, Mapping
@@ -19,6 +20,7 @@ from typing import NoReturn, cast
 
 import aiohttp
 import bcrypt
+import msgpack
 
 from ._client import (
     DEFAULT_TIMEOUT,
@@ -30,6 +32,42 @@ from ._client import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def from_messagepack(frame: bytes) -> object:
+    """What a binary frame of the charger says.
+
+    A charger was measured (go-eCharger_V5, firmware 59.4, 2026-12-30) to send every message as
+    MessagePack with one zero byte before it, also when it is written to in JSON text. Another
+    project reads frames without that byte as well, which is not measured here.
+
+    Texts the charger sends as bytes are made texts, and NaN and Infinity are None, so that what
+    comes out is what `from_json` gives for the same message.
+
+    Raises:
+        ValueError, RecursionError: it is no MessagePack.
+    """
+    try:
+        value = msgpack.unpackb(
+            frame[1:] if frame[:1] == b"\x00" else frame,
+            raw=False, strict_map_key=False, unicode_errors="replace")
+    except Exception as err:
+        # msgpack raises its own errors, which are not all ValueError.
+        raise ValueError(type(err).__name__) from err
+    return _plain(value)
+
+
+def _plain(value: object) -> object:
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key if isinstance(key, str) else str(_plain(key)): _plain(each)
+                for key, each in cast(dict[object, object], value).items()}
+    if isinstance(value, list):
+        return [_plain(each) for each in cast(list[object], value)]
+    return value
 
 QUIET = 15.0
 """Seconds without a message after which the connection counts as lost. A charger was seen to send
@@ -405,14 +443,13 @@ class LiveClient:
         if wait is not None:
             self.longest_silence = max(self.longest_silence, clock() - self._frame_at)
         self._frame_at = clock()
-        if frame.type is aiohttp.WSMsgType.TEXT:
-            text = cast(str, frame.data)
-        elif frame.type is aiohttp.WSMsgType.BINARY:
-            text = cast(bytes, frame.data).decode(errors="replace")
-        else:
-            raise CannotConnectError("the connection was closed")
         try:
-            message = from_json(text)
+            if frame.type is aiohttp.WSMsgType.TEXT:
+                message = from_json(cast(str, frame.data))
+            elif frame.type is aiohttp.WSMsgType.BINARY:
+                message = from_messagepack(cast(bytes, frame.data))
+            else:
+                raise CannotConnectError("the connection was closed")
         except (ValueError, RecursionError):
             message = None
         if not isinstance(message, dict):
