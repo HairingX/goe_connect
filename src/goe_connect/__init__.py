@@ -25,6 +25,7 @@ from ._keys import redact, scrub, secrets, unnamed
 from ._live import LiveClient, WrongPasswordError
 from ._mapping import ValueChange, ValueMatch, changes, flatten, matches, restless
 from ._plan import Block, ChargingPlan
+from ._prices import Price
 from ._rules import WEEKDAYS, Rule, rules
 from ._settings import (
     ACTIONS,
@@ -93,6 +94,7 @@ __all__ = [
     "NotTakenError",
     "NumberSetting",
     "OrderSetting",
+    "Price",
     "Reading",
     "Reason",
     "RefusedError",
