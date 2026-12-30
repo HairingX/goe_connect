@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 import aiohttp
 import pytest
 
-from goe_connect import GoeClient
+from goe_connect import GoeClient, LiveClient
 from goe_connect.testing import SimulatedCharger
 
 
@@ -52,3 +52,13 @@ async def session() -> AsyncIterator[aiohttp.ClientSession]:
 @pytest.fixture
 def client(session: aiohttp.ClientSession, charger: SimulatedCharger) -> GoeClient:
     return GoeClient(session, charger.host, timeout=2.0)
+
+
+@pytest.fixture
+async def follower(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> AsyncIterator[LiveClient]:
+    """A client of the simulated charger's websocket, not yet started; stopped afterwards."""
+    following = LiveClient(session, charger.host, timeout=2.0)
+    yield following
+    await following.stop()

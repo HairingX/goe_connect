@@ -1,6 +1,7 @@
-"""go-e EV chargers, over their local HTTP API.
+"""go-e EV chargers, over their local HTTP API and their local websocket.
 
-`Charger` reads a charger, says what it is doing and when it means to charge, and sets it. What can
+`Charger` reads a charger, says what it is doing and when it means to charge, and sets it. With a
+`LiveClient` it has every value the moment the charger sends it, without asking. What can
 be set is in `NUMBERS`, `SWITCHES`, `CHOICES`, `TIMES`, `TEXTS` and `PRIVATE_TEXTS`, what it can be
 told to do in `ACTIONS`, and what else it tells in `DETAILS`.
 """
@@ -20,6 +21,7 @@ from ._client import (
 from ._details import DETAILS, Detail, Kind
 from ._firmware import newest, offered
 from ._keys import redact, scrub, secrets, unnamed
+from ._live import LiveClient, WrongPasswordError
 from ._mapping import ValueChange, ValueMatch, changes, flatten, matches, restless
 from ._plan import Block, ChargingPlan
 from ._rules import WEEKDAYS, Rule, rules
@@ -73,6 +75,7 @@ __all__ = [
     "GoeClient",
     "GoeError",
     "Kind",
+    "LiveClient",
     "Mode",
     "NotAChargerError",
     "NotPossibleError",
@@ -91,6 +94,7 @@ __all__ = [
     "TimeSetting",
     "ValueChange",
     "ValueMatch",
+    "WrongPasswordError",
     "car",
     "changes",
     "compare_forms",

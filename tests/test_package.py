@@ -44,6 +44,6 @@ def test_every_data_class_it_names_takes_its_fields_by_name() -> None:
                 assert getattr(found, "__match_args__", ()) == (), name
 
 
-def test_its_only_dependency_is_aiohttp() -> None:
+def test_its_only_dependencies_are_aiohttp_and_bcrypt() -> None:
     requirements = importlib.metadata.requires("goe_connect") or []
-    assert [re.split(r"[<>=!~ ;\[]", r)[0] for r in requirements] == ["aiohttp"]
+    assert [re.split(r"[<>=!~ ;\[]", r)[0] for r in requirements] == ["aiohttp", "bcrypt"]

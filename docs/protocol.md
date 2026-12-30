@@ -121,6 +121,98 @@ go-eCharger-API-v2.
 | `smd` | Nobody has said what form it takes (discussion 290). |
 | `fsp` | It only shows a state. |
 
+## The websocket
+
+go-e documents HTTP, MQTT, Modbus, OCPP and its cloud, and **not** the websocket at `ws://<charger>/ws`
+that its own app speaks. Nothing here is stated by go-e, and nothing was measured by this library on
+a real charger yet. What the library leans on was found independently by at least two of three other
+projects: *A* is [ha-goecharger-api2](https://github.com/marq24/ha-goecharger-api2), *B*
+[wattpilot](https://github.com/joscha82/wattpilot) and *C*
+[wattpilot-api](https://github.com/tinkerologie/wattpilot-api); a Fronius Wattpilot is a go-e charger
+inside. What only one of them reports is named so.
+
+- Every message is a JSON object with a `type`, sent as text (A, B, C).
+- The charger starts with `hello`: `serial`, `devicetype`, `version`, and `secured`, whether what is
+  set has to be signed (A, B, C). A charger with a password then sends `authRequired` with `token1`,
+  `token2` and, on newer firmware, `hash`, the kind of password hash: `pbkdf2` or `bcrypt` (A, C).
+- Without a `hash`, it is `pbkdf2`. A says bcrypt for a device type with Phoenix, CORE or PRO in it, and
+  C for a Wattpilot Flex: each is **reported by one**, and the library follows both.
+- `pbkdf2`: PBKDF2 with HMAC-SHA512 over the password, salted with the serial number, 100,000 rounds,
+  256 bytes; the first 32 characters of its base64 (A, B, C).
+- `bcrypt`: the SHA-256 of the password as hex, hashed by bcrypt with cost 8. The salt is the serial
+  number's digits, each as one byte of that value, with zero bytes before them up to 16 bytes, in
+  bcrypt's own base64; the hash is what follows the salt (A, C).
+- The answer is `{"type": "auth", "token3": <32 hex characters of the client's own>, "hash": ...}`:
+  the SHA-256 hex of `token1` and the hashed password, and then the SHA-256 hex of `token3`, `token2`
+  and that (A, B, C). The charger says `authSuccess`, or `authError` (B, C).
+- It then sends every value as `fullStatus`, in several messages: `partial` is true in all but the
+  last (B, C; A takes them together too). From then on it sends each change as `deltaStatus`, with
+  the whole new value by its key (A, B, C). A V5 with firmware 59.4 was seen to send its values in six
+  parts within half a second, and a change about once a second (seen through another integration, not
+  measured by this library).
+- A value is set with `{"type": "setValue", "requestId": <a number>, "key": ..., "value": ...}`. When
+  `hello` said `secured`, that message goes as text inside `{"type": "securedMsg", "data": <the text>,
+  "requestId": "<the number>sm", "hmac": ...}`, signed by HMAC-SHA256 with the hashed password as the
+  key (A, B, C). The charger answers `{"type": "response", "requestId": ..., "success": ...}`, with
+  `status` holding the new value or `message` saying why not (A, B, C).
+
+The library reads the values only once the last part of `fullStatus` has come, and throws them all
+away when the connection ends or nothing was sent for 15 seconds. The other projects wait 30 to 50
+seconds; 15 was chosen so that a connection that hangs does not show old values for long.
+
+A lost connection is made again after 5 seconds, and after twice as long each time it fails, up to
+5 minutes. The pause starts over only after a connection that held its values for a minute, so a
+charger that takes the login and ends the connection is asked less and less often. Both numbers are
+this library's own choice.
+
+**Not known, and to be measured on a real charger before the websocket is relied on:**
+
+- Whether every value of `GET /api/status` is in `fullStatus`. Beside an HTTP client, `Charger`
+  therefore compares each new connection with what HTTP gives, and reads from it only when it lacks
+  none of those values; `Charger.live_lacks` names what it lacked. `LiveClient.full_status_keys`
+  names what the last full status had. A connection whose values cannot be read as a charger's is
+  not read from either, until it is made anew; `Charger.live_fault` tells why.
+- Whether every change of every value is sent as `deltaStatus`, also the counters that run all the
+  time, such as `rbt` and `lmsc`. The status, the moments worked out from those counters and the
+  wait for a restart lean on it. The library guards against it beside an HTTP client, as its own
+  choice:
+  - A setting that is not seen to be taken over the websocket within 5 seconds is asked for once
+    over HTTP before it counts as not taken. When HTTP has it, the connection did not send a
+    change: it is not read from any more, until it is made anew.
+  - Every 5 minutes (`CROSS_CHECK_EVERY`), at an `update()`, the values `Charger` uses are asked
+    for over HTTP and compared with the live ones. When any differ, both are looked at once more
+    5 seconds later, since the live ones may only be newer. A value whose live copy did not move
+    between the two looks, and that HTTP gave as one other value both times, was not sent: the
+    connection is not read from any more, and `Charger.live_differs` names the values. A value
+    HTTP gave differently each time (a counter, the energy) may only be sent less often than it
+    changes: `Charger.live_behind` names it, and the connection is still read from. A look HTTP
+    does not answer changes nothing and is made again half a minute later.
+  - What was asked for at a comparison is never put into a live reading, so every value of a
+    reading is from the same moment.
+  - What a setting writes back with its own value - the other parts of a list or an object - is
+    asked for over HTTP first, never taken from the live values.
+  - A connection that is not yet compared with HTTP, because HTTP did not answer, is read from
+    only in that `update()`; HTTP is asked first every time until the two are compared. Once a
+    connection was found unfit, none is read from before a comparison finds it fit.
+- The longest silence of a healthy charger, with and without a car. If it is longer than 15 seconds,
+  the library reconnects needlessly. `LiveClient.longest_silence` keeps it.
+- Which `requestId` the answer to a signed message carries. B's description shows the number
+  itself, A found that an answer with `<number>sm` can come first and says nothing of the value, and
+  C takes either. The library waits for the number itself; a yes with `sm` alone counts after 3
+  seconds, and `Charger.set`, `set_car` and `set_rule` then still read the value back. What is not
+  read back - `Charger.run`, `set_card_number` and `send_power` - is then taken as done on that yes
+  alone, which matters only for a charger that is set over the websocket, without an HTTP client. `LiveClient.writes_answered`,
+  `writes_answered_around` and `writes_unanswered` count which of them a charger does.
+- Binary frames. A reads them as MessagePack and C as JSON; B knows only text. The library reads a
+  binary frame as JSON and counts what it cannot read in `LiveClient.not_understood`: a charger
+  that sends its values another way never becomes ready, and the error says how many frames
+  were not read.
+- How long a value may be. The limits of a request's address do not apply here.
+- What several clients at once do. C reports that a second connection can upset the charger, and
+  go-e's app and another integration may hold one each.
+- Whether `hsa`, the login of the HTTP API, has anything to do with this password. The password
+  the websocket takes is the charger's own, as it is set in go-e's app (A, B, C).
+
 ## What the charger is doing
 
 - `car` 4, complete, only says that a connected car takes no power. With `alw` false the charger has

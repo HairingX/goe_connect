@@ -70,6 +70,17 @@ def _finite(text: str) -> float | None:
     return number if isfinite(number) else None
 
 
+def from_json(text: str) -> object:
+    """What a JSON text says.
+
+    Python also reads NaN and Infinity, which are no JSON and no measurements: they are None.
+
+    Raises:
+        ValueError, RecursionError: it is no JSON.
+    """
+    return json.loads(text, parse_constant=lambda _: None, parse_float=_finite)
+
+
 class GoeClient:
     """Reads and sets one go-e charger, on a session its owner keeps."""
 
@@ -148,9 +159,7 @@ class GoeClient:
             # without its text, which can hold what was sent.
             raise CannotConnectError(type(err).__name__) from err
         try:
-            # Python also reads NaN and Infinity, which are no JSON and no measurements.
-            found: object = json.loads(
-                text, parse_constant=lambda _: None, parse_float=_finite)
+            found = from_json(text)
         except (ValueError, RecursionError) as err:
             raise ResponseError(f"HTTP {status}, not JSON") from err
         if not isinstance(found, dict):
