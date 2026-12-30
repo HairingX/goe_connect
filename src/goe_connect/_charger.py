@@ -214,6 +214,17 @@ class Charger:
         self.live_fault = why
         self._judged, self._distrusted = live.connections, True
 
+    def distrust_live(self, why: str) -> None:
+        """Read no more from the live connection there is now, beside an HTTP client.
+
+        For the one who reads the charger and finds a live reading wrong in a way this class
+        cannot see. `live_fault` then tells `why`, which is to hold no value of the charger. The
+        charger is asked over HTTP until the connection is made anew and has what HTTP gives.
+        Without a live connection it does nothing.
+        """
+        if self._live is not None:
+            self._unfit(self._live, why)
+
     def _misread(self, live: LiveClient, err: GoeError) -> None:
         """What the live connection gave was not a charger's values."""
         self._unfit(live, f"{type(err).__name__}: {err}")

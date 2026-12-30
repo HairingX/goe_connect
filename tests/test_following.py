@@ -1246,6 +1246,28 @@ async def test_the_simulated_charger_tells_how_many_connections_are_open(
     await until(lambda: charger.open_connections == 0)
 
 
+async def test_a_live_connection_is_distrusted_by_the_one_who_reads_the_charger(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    asked = Charger(client)
+    asked.distrust_live("nothing to distrust")
+    assert asked.live_fault is None
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.update()
+    assert followed.live
+    followed.distrust_live("another charger answered")
+    assert not followed.live and followed.live_fault == "another charger answered"
+    charger.asked.clear()
+    assert (await followed.update()).state.serial == charger.values["sse"]
+    assert charger.asked != []
+    # Until the connection is made anew.
+    await charger.drop()
+    await until(lambda: follower.connections == 2 and follower.ready)
+    await followed.update()
+    assert followed.live and followed.live_fault is None
+
+
 async def test_a_live_connection_alone_whose_values_cannot_be_read_is_an_error(
     follower: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
 ) -> None:

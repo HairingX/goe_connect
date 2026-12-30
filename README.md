@@ -87,7 +87,8 @@ async def follow(session: aiohttp.ClientSession) -> None:
   A value that stays one thing over HTTP and another over the connection was not sent: the charger
   is then asked over HTTP until the connection is made anew, and `charger.live_differs` names the
   values. The same holds for a setting that was taken and did not show in the live values.
-  `charger.live_behind` names values that only came late. Nothing asked for is put into a live
+  `charger.live_behind` names values that only came late. `charger.distrust_live(why)` does the
+  same for a reader that finds a live reading wrong itself. Nothing asked for is put into a live
   reading, and what `set()` writes back is always asked for first.
 - `start()` returns when every value is there, or raises: `CannotConnectError`, `WrongPasswordError`,
   or `ResponseError` for a charger that connects and does not send its values.
