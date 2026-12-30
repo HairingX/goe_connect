@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import struct
 from collections.abc import Callable, Iterable, Mapping
 from typing import cast
 
@@ -1317,6 +1318,14 @@ class TestTheFormOfTheMessages:
             {"a": b"text", "b": [float("nan"), 1.5, {"c": float("inf")}], 3: None},
             use_bin_type=True)
         assert from_messagepack(packed) == {"a": "text", "b": [None, 1.5, {"c": None}], "3": None}
+
+    def test_a_number_is_what_http_writes(self) -> None:
+        """HTTP writes 10 digits; the websocket sends the number of 32 or 64 bits itself."""
+        narrow = b"\xca" + struct.pack(">f", 71.27127838)
+        wide = b"\xcb" + struct.pack(">d", 4522.1609660000004)
+        assert from_messagepack(narrow) == 71.27127838
+        assert from_messagepack(wide) == 4522.160966
+        assert from_messagepack(msgpack.packb([231, 0.5])) == [231, 0.5]
 
     @pytest.mark.parametrize("frame", [b"", b"\x00", b"\x00\xc1", b"\x00\x81"])
     def test_what_is_no_messagepack_is_a_value_error(self, frame: bytes) -> None:
