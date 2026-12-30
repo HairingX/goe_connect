@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
@@ -74,6 +74,12 @@ long as the connection lasts."""
 
 CHECK_AGAIN = 5.0
 """Seconds until values that differed are compared once more: the live ones may only be newer."""
+
+NOT_PUSHED_AT_MOST = 5
+"""How many values the live connection may leave out the changes of and still be read from. Those
+are asked for over HTTP instead. A connection that leaves out more is taken to be broken, and the
+charger is then asked for everything. `mmp`, the highest power measured, is one a go-eCharger_V5
+with firmware 59.4 did not send while it charged (seen 2026-12-30)."""
 
 CHECK_LATER = 30.0
 """Seconds until a comparison that got no answer over HTTP is tried again."""
@@ -147,9 +153,15 @@ class Charger:
         not be read as a charger's values, or it did not have a change the charger had. Until the
         connection is made anew."""
         self.live_differs: tuple[str, ...] = ()
-        """The names of the values that stayed the same over HTTP and stayed another over the live
-        connection, when the two were compared last. With any, the live connection is not read
-        from."""
+        """The names of the values whose changes this live connection was found not to send: they
+        stayed the same over HTTP and stayed another over the live connection, or a setting was
+        taken and not sent. They are asked for over HTTP every `MORE_EVERY` seconds, and all the
+        others are still read from the connection. With more than `NOT_PUSHED_AT_MOST` of them the
+        connection is not read from at all."""
+        self._asked: Mapping[str, object] = {}
+        """What HTTP gave last for the values the live connection does not send the changes of."""
+        self._asked_at: float | None = None
+        """When they were asked for, on the clock."""
         self.live_behind: tuple[str, ...] = ()
         """The names of the values that changed over HTTP between two looks and did not over the
         live connection. They may only be sent less often, so the connection is still read from."""
@@ -212,6 +224,7 @@ class Charger:
         number, followed = live.connections, await live.read()
         self.live_lacks = tuple(sorted(set(asked) - set(followed)))
         self.live_fault, self.live_differs, self.live_behind = None, (), ()
+        self._asked, self._asked_at = {}, None
         self._judged, self._distrusted = number, bool(self.live_lacks)
         self._looked, self._check_at = None, self._clock() + CROSS_CHECK_EVERY
 
@@ -219,6 +232,37 @@ class Charger:
         """Read no more from this live connection, beside HTTP."""
         self.live_fault = why
         self._judged, self._distrusted = live.connections, True
+
+    def _not_pushed(
+        self, live: LiveClient, keys: Iterable[str], asked: Mapping[str, object]
+    ) -> None:
+        """The connection did not send a change of `keys`, which HTTP gave as `asked`.
+
+        They are asked for over HTTP from now on, and the rest is still read from the connection.
+        One that leaves out more than a few is not read from any more.
+        """
+        self.live_differs = tuple(sorted({*self.live_differs, *keys}))
+        if len(self.live_differs) > NOT_PUSHED_AT_MOST:
+            self._unfit(live, f"did not have a change of: {', '.join(self.live_differs)}")
+            return
+        self._asked = {**self._asked, **{key: asked[key] for key in keys if key in asked}}
+        self._asked_at = self._clock()
+
+    async def _ask_for_what_is_not_pushed(self) -> None:
+        """Ask over HTTP for the values the live connection does not send the changes of, when
+        what was asked last is old enough. When HTTP does not answer, they have no value until it
+        does: an older one is not given as the present one."""
+        now = self._clock()
+        if not self.live_differs or not self.live or (
+                self._asked_at is not None and now - self._asked_at < MORE_EVERY):
+            return
+        self._asked_at = now
+        try:
+            answer = await self._sets.read((*self.live_differs, EVERY_CHARGER))
+        except (CannotConnectError, ResponseError):
+            self._asked = {}
+            return
+        self._asked = {key: answer[key] for key in self.live_differs if key in answer}
 
     def distrust_live(self, why: str) -> None:
         """Read no more from the live connection there is now, beside an HTTP client.
@@ -246,8 +290,8 @@ class Charger:
         """Compare the live values with what the charger answers over HTTP, when it is time.
 
         A value that is the same in two answers over HTTP, and another one in the live values both
-        times, is a change the connection did not send: it is not read from any more. Nothing that
-        was asked for is kept.
+        times, is a change the connection did not send: that value is asked for over HTTP from
+        then on. Nothing else that was asked for is kept.
         """
         now = self._clock()
         if now < self._check_at:
@@ -259,9 +303,14 @@ class Charger:
             self._looked, self._check_at = None, now + CHECK_LATER
             return
         looked, self._looked = self._looked, None
+        # What the connection is known not to send is asked for anyway, and was just now.
+        skipped = NOT_COMPARED | set(self.live_differs)
+        if self.live_differs:
+            self._asked = {key: asked[key] for key in self.live_differs if key in asked}
+            self._asked_at = now
         if looked is None:
             if any(key in followed and followed[key] != value for key, value in asked.items()
-                   if key not in NOT_COMPARED):
+                   if key not in skipped):
                 self._looked, self._check_at = (asked, followed), now + CHECK_AGAIN
             else:
                 self.live_behind, self._check_at = (), now + CROSS_CHECK_EVERY
@@ -270,15 +319,14 @@ class Charger:
         self._check_at = now + CROSS_CHECK_EVERY
         # Not sent: the live value is as it was, and HTTP gave another one both times.
         still = {key for key, value in asked.items()
-                 if key not in NOT_COMPARED
+                 if key not in skipped
                  and key in followed and key in followed_before and key in asked_before
                  and followed[key] == followed_before[key] != asked_before[key]
                  and followed[key] != value}
         differs = tuple(sorted(key for key in still if asked[key] == asked_before[key]))
         self.live_behind = tuple(sorted(still - set(differs)))
         if differs:
-            self.live_differs = differs
-            self._unfit(live, f"did not have a change of: {', '.join(differs)}")
+            self._not_pushed(live, differs, asked)
 
     async def update(self) -> Reading:
         """The charger as it is now.
@@ -292,6 +340,7 @@ class Charger:
         if isinstance(reads, LiveClient):
             if self._asks:
                 await self._cross_check(reads)
+                await self._ask_for_what_is_not_pushed()
             if not self._asks or self.live:
                 try:
                     return await self._followed(reads)
@@ -332,6 +381,10 @@ class Charger:
         """The charger as the live connection has it: every value from the same moment, and none
         of them asked for."""
         values = await live.read()
+        if self._asks and self.live_differs:
+            # The connection's own value of them is old.
+            values = {**{key: value for key, value in values.items()
+                         if key not in self.live_differs}, **self._asked}
         # What was asked for before is older than what a later reading over HTTP may show.
         # Nor is an age from before a change still the age of anything.
         self._more_at = self._sure_at = None
@@ -513,16 +566,21 @@ class Charger:
     ) -> None:
         """Wait until the charger has what it was set to, and keep that for the next reading."""
         until = self._clock() + TAKES
-        while not done(now := await (reads := self._reads()).read(keys)):
+        # What the live connection is known not to send is looked for where it is.
+        asked = self._asks and not set(keys).isdisjoint(self.live_differs)
+        while not done(now := await (reads := self._sets if asked else self._reads()).read(keys)):
             if self._clock() >= until:
                 # A live connection is not known to send every change, so the charger is asked.
                 live = reads if self._asks and isinstance(reads, LiveClient) else None
                 if live is None or not done(now := await self._sets.read(keys)):
                     raise NotTakenError(what)
-                # It did not send this one, and may not send others: it is read from no more.
-                self._unfit(live, f"did not have a change of: {', '.join(keys)}")
+                # It did not send this one: it is asked for from now on.
+                self._not_pushed(live, keys, now)
                 break
             await asyncio.sleep(LOOK_AGAIN)
+        if asked:
+            self._asked = {**self._asked,
+                           **{key: now[key] for key in keys if key in self.live_differs and key in now}}
         self._changes += 1
         self._more, self._more_at = {**self._more, **now}, self._sure_at
 
