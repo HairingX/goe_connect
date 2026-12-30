@@ -1326,8 +1326,27 @@ class TestTheFormOfTheMessages:
         assert from_messagepack(narrow) == 71.27127838
         assert from_messagepack(wide) == 4522.160966
         assert from_messagepack(msgpack.packb([231, 0.5])) == [231, 0.5]
+        # Measured: 0.159999996 over HTTP, a number of 32 bits.
+        assert from_messagepack(b"\xca" + struct.pack(">f", 0.16)) == 0.159999996
+        assert from_messagepack(b"\xcb" + struct.pack(">d", 12345678901.25)) == 12345678901.0
 
     @pytest.mark.parametrize("frame", [b"", b"\x00", b"\x00\xc1", b"\x00\x81"])
     def test_what_is_no_messagepack_is_a_value_error(self, frame: bytes) -> None:
         with pytest.raises(ValueError):
             from_messagepack(frame)
+
+
+async def test_the_networks_in_reach_are_not_compared(
+    charger: SimulatedCharger, client: GoeClient, follower: LiveClient
+) -> None:
+    """A charger was measured to give the last of them as an empty object over the websocket."""
+    now = [0.0]
+    followed = Charger(client, live=follower, clock=lambda: now[0])
+    await follower.start()
+    await followed.update()
+    charger.values["scan"] = [{"ssid": "one"}, {"ssid": "two"}]
+    now[0] = charger_module.CROSS_CHECK_EVERY
+    await followed.update()
+    now[0] += charger_module.CHECK_AGAIN
+    await followed.update()
+    assert followed.live and followed.live_differs == () and followed.live_fault is None

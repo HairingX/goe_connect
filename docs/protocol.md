@@ -138,11 +138,14 @@ inside. What only one of them reports is named so.
   JSON text too). The library reads binary frames as MessagePack, with or without the zero byte, and
   text frames as JSON. Version 0.4.0rc1 read only JSON and could not connect to that charger.
 - **A number with decimals is not the same number over the websocket as over HTTP.** HTTP writes it
-  in 10 digits (measured on that charger: all 13 such numbers of `GET /api/status`, 10 of them of a
-  number of 32 bits, as 71.27127838); the websocket sends the number itself (71.27127838134766).
-  The library rounds what the websocket sends to 10 digits. Version 0.4.0rc2 did not, found `awcp`,
-  `fhz`, `nrg`, `rmaf`, `rmav`, `rmif`, `rsrr`, `ufa`, `wh` and `who` to differ from HTTP, and read
-  from HTTP only. `scan` differed too, and why is not known.
+  in 10 digits, those before the point counted too (measured on that charger: all 13 such numbers of
+  `GET /api/status`, 11 of them numbers of 32 bits: 71.27127838, 4522.160966, 0.159999996); the
+  websocket sends the number itself (71.27127838134766). The library rounds what the websocket sends
+  in the same way. Version 0.4.0rc2 did not, found ten values to differ from HTTP, and read from
+  HTTP only; 0.4.0rc3 rounded to 10 digits without those before the point, and `rsrr` still differed.
+- **`scan` is not the same over the websocket as over HTTP:** the last of 14 networks came as an empty
+  object (measured on that charger; most likely a message cut short). The library reads only how
+  many there are, and does not compare `scan` between the two.
 - The charger starts with `hello`: `serial`, `devicetype`, `version`, and `secured`, whether what is
   set has to be signed (A, B, C). A charger with a password then sends `authRequired` with `token1`,
   `token2` and, on newer firmware, `hash`, the kind of password hash: `pbkdf2` or `bcrypt` (A, C).
