@@ -9,6 +9,7 @@ from itertools import zip_longest
 from typing import Self, cast
 from urllib.parse import unquote
 
+import msgpack
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -69,6 +70,9 @@ class SimulatedCharger:
         that names none, and is to be known by its kind of device."""
         self.device_type = "go-eCharger_V5"
         """What kind of device it says it is on the websocket."""
+        self.binary = True
+        """Whether it sends its messages as MessagePack with a zero byte first, as a charger was
+        measured to; False for one that sends JSON text."""
         self.parts = 1
         """How many messages it sends its values in when a connection opens."""
         self.opens_with: list[str | bytes] | None = None
@@ -134,7 +138,8 @@ class SimulatedCharger:
 
     async def _tell(self, changes: Mapping[str, object]) -> None:
         sent = {key: value for key, value in changes.items() if key not in self.live_lacks}
-        await self.send(json.dumps({"type": "deltaStatus", "status": sent}))
+        for socket in tuple(self._following):
+            await self._say(socket, {"type": "deltaStatus", "status": sent})
 
     async def _live(self, request: web.Request) -> web.StreamResponse:
         if not self.takes_connections:
@@ -158,7 +163,7 @@ class SimulatedCharger:
                 await (socket.send_str(frame) if isinstance(frame, str)
                        else socket.send_bytes(frame))
         else:
-            await socket.send_json({
+            await self._say(socket, {
                 "type": "hello", "serial": serial, "hostname": f"go-echarger_{serial}",
                 "version": self.values["fwv"], "manufacturer": "go-e",
                 "devicetype": self.device_type, "protocol": 2, "secured": self.password is not None})
@@ -166,7 +171,7 @@ class SimulatedCharger:
                 await self._follow(socket)
             else:
                 named = {"hash": self.names_hash} if self.names_hash else {}
-                await socket.send_json(
+                await self._say(socket, 
                     {"type": "authRequired", "token1": token1, "token2": token2, **named})
         async for frame in socket:
             message = cast(dict[str, object], json.loads(cast(str, frame.data)))
@@ -174,19 +179,25 @@ class SimulatedCharger:
                 hashed = hashed_password(hash_kind(self.names_hash, self.device_type),
                                          self.password or "", serial)
                 if message["hash"] == login_hash(token1, token2, str(message["token3"]), hashed):
-                    await socket.send_json({"type": "authSuccess"})
+                    await self._say(socket, {"type": "authSuccess"})
                     await self._follow(socket)
                 else:
-                    await socket.send_json({"type": "authError", "message": "Wrong password"})
+                    await self._say(socket, {"type": "authError", "message": "Wrong password"})
             elif message["type"] == "securedMsg":
                 data = str(message["data"])
                 if message["hmac"] == signature(hashed, data):
                     await self._set_live(socket, json.loads(data), str(message["requestId"]))
                 else:
-                    await socket.send_json({"type": "response", "requestId": message["requestId"],
+                    await self._say(socket, {"type": "response", "requestId": message["requestId"],
                                             "success": False, "message": "Wrong signature"})
             else:
                 await self._set_live(socket, message, None)
+
+    async def _say(self, socket: web.WebSocketResponse, message: object) -> None:
+        if self.binary:
+            await socket.send_bytes(b"\x00" + msgpack.packb(message))
+        else:
+            await socket.send_json(message)
 
     async def _follow(self, socket: web.WebSocketResponse) -> None:
         """Send every value, in as many parts as it is set to, and each change from then on."""
@@ -194,7 +205,7 @@ class SimulatedCharger:
         values = [each for each in self.values.items() if each[0] not in self.live_lacks]
         size = -(-len(values) // self.parts)
         for part in range(self.parts):
-            await socket.send_json({
+            await self._say(socket, {
                 "type": "fullStatus", "partial": part < self.parts - 1,
                 "status": dict(values[part * size:(part + 1) * size])})
 
@@ -205,11 +216,11 @@ class SimulatedCharger:
         said = self._take(key, value)
         await self._told(key, said)
         if envelope is not None and "envelope" in self.answers:
-            await socket.send_json({"type": "response", "requestId": envelope, "success": True})
+            await self._say(socket, {"type": "response", "requestId": envelope, "success": True})
         if "value" in self.answers:
             answer = ({"success": True, "status": {key: self.values.get(key)}} if said is True
                       else {"success": False, "message": said})
-            await socket.send_json(
+            await self._say(socket, 
                 {"type": "response", "requestId": str(message["requestId"]), **answer})
 
     async def _told(self, key: str, said: object) -> None:

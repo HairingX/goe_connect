@@ -10,6 +10,7 @@ from typing import cast
 
 import aiohttp
 import bcrypt
+import msgpack
 import pytest
 
 from goe_connect import (
@@ -27,6 +28,7 @@ from goe_connect import (
 )
 from goe_connect import _charger as charger_module
 from goe_connect import _live as module
+from goe_connect._live import from_messagepack
 from goe_connect._state import KEYS
 from goe_connect.testing import SimulatedCharger
 
@@ -431,7 +433,7 @@ async def test_frames_that_cannot_be_read_are_counted_and_left_out(
     await follower.start()
     for frame in ("no json", "[1, 2]", b"\xff\xfe", "NaN"):
         await charger.send(frame)
-    await charger.send(json.dumps({"type": "deltaStatus", "status": {"amp": 9}}).encode())
+    await charger.send(json.dumps({"type": "deltaStatus", "status": {"amp": 9}}))
     await heard.more(than=1)
     assert follower.not_understood == 4
     assert (await follower.read())["amp"] == 9
@@ -1282,3 +1284,41 @@ async def test_a_live_connection_alone_whose_values_cannot_be_read_is_an_error(
     with pytest.raises(ResponseError):
         await followed.update()
     assert followed.live
+
+
+class TestTheFormOfTheMessages:
+    """A charger was measured to send MessagePack behind a zero byte; others may send JSON text."""
+
+    @pytest.mark.parametrize("binary", [True, False])
+    async def test_both_forms_are_read(self, binary: bool) -> None:
+        async with SimulatedCharger() as charger, aiohttp.ClientSession() as session:
+            charger.password = "secret"
+            charger.binary = binary
+            live = LiveClient(session, charger.host, "secret")
+            heard = Heard()
+            live.listen(heard)
+            await live.start()
+            try:
+                assert (await live.read(["amp"]))["amp"] == charger.values["amp"]
+                await charger.push({"amp": 7})
+                await heard.more(than=1)
+                assert (await live.read(["amp"]))["amp"] == 7
+                assert live.not_understood == 0
+            finally:
+                await live.stop()
+
+    def test_the_zero_byte_is_optional(self) -> None:
+        packed = msgpack.packb({"type": "hello"})
+        assert from_messagepack(b"\x00" + packed) == {"type": "hello"}
+        assert from_messagepack(packed) == {"type": "hello"}
+
+    def test_it_gives_what_json_gives(self) -> None:
+        packed = msgpack.packb(
+            {"a": b"text", "b": [float("nan"), 1.5, {"c": float("inf")}], 3: None},
+            use_bin_type=True)
+        assert from_messagepack(packed) == {"a": "text", "b": [None, 1.5, {"c": None}], "3": None}
+
+    @pytest.mark.parametrize("frame", [b"", b"\x00", b"\x00\xc1", b"\x00\x81"])
+    def test_what_is_no_messagepack_is_a_value_error(self, frame: bytes) -> None:
+        with pytest.raises(ValueError):
+            from_messagepack(frame)

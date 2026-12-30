@@ -124,14 +124,19 @@ go-eCharger-API-v2.
 ## The websocket
 
 go-e documents HTTP, MQTT, Modbus, OCPP and its cloud, and **not** the websocket at `ws://<charger>/ws`
-that its own app speaks. Nothing here is stated by go-e, and nothing was measured by this library on
-a real charger yet. What the library leans on was found independently by at least two of three other
+that its own app speaks. Nothing here is stated by go-e, and only the form of the charger's messages
+(the first point) was measured by this library on a real charger. What the library leans on was found independently by at least two of three other
 projects: *A* is [ha-goecharger-api2](https://github.com/marq24/ha-goecharger-api2), *B*
 [wattpilot](https://github.com/joscha82/wattpilot) and *C*
 [wattpilot-api](https://github.com/tinkerologie/wattpilot-api); a Fronius Wattpilot is a go-e charger
 inside. What only one of them reports is named so.
 
-- Every message is a JSON object with a `type`, sent as text (A, B, C).
+- Every message is an object with a `type`. **The charger sends each as a binary frame: one zero
+  byte and then the object in MessagePack** (measured 2026-12-30 on a go-eCharger_V5 with firmware
+  59.4, whose `hello` also says `protocol` 2 and `proto` 3; A reads the same, and also frames without
+  the zero byte). What is sent to the charger is JSON text (A, on that same charger; B and C write
+  JSON text too). The library reads binary frames as MessagePack, with or without the zero byte, and
+  text frames as JSON. Version 0.4.0rc1 read only JSON and could not connect to that charger.
 - The charger starts with `hello`: `serial`, `devicetype`, `version`, and `secured`, whether what is
   set has to be signed (A, B, C). A charger with a password then sends `authRequired` with `token1`,
   `token2` and, on newer firmware, `hash`, the kind of password hash: `pbkdf2` or `bcrypt` (A, C).
