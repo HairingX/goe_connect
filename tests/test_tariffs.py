@@ -31,7 +31,7 @@ class TestTheListThatComesWithThePackage:
 
     def test_a_price_area_is_a_country_a_supplier_a_tariff_and_a_unit(self) -> None:
         assert bundled_tariffs().get(240) == Tariff(
-            id=240, country="DK", supplier="Modstrøm Danmark", name="spotEL Vest", unit="öre/kWh")
+            id=240, country="DK", supplier="Modstrøm Danmark", name="spotEL Vest", unit="øre/kWh")
 
     def test_every_tariff_can_be_set_as_the_price_area(self) -> None:
         area = next(each for each in NUMBERS if each.name == "price_area")
@@ -48,11 +48,27 @@ class TestReadingAList:
     def test_what_go_e_says_besides_is_left(self) -> None:
         found = parse_tariffs([WEST | {"p": [1.5, 2], "p_interval": 3600, "link": "https://x"}])
         assert found.get(240) == Tariff(
-            id=240, country="DK", supplier="Modstrøm Danmark", name="spotEL Vest", unit="öre/kWh")
+            id=240, country="DK", supplier="Modstrøm Danmark", name="spotEL Vest", unit="øre/kWh")
 
     def test_the_country_is_in_capital_letters_and_texts_have_no_spaces_around(self) -> None:
         found = parse_tariffs([WEST | {"country": "dk", "name": " spotEL Vest "}]).get(240)
         assert found is not None and (found.country, found.name) == ("DK", "spotEL Vest")
+
+    @pytest.mark.parametrize(("country", "written", "unit"), [
+        ("DK", "öre/kWh", "øre/kWh"), ("NO", "öre/kWh", "øre/kWh"), ("no", "Öre/kWh", "Øre/kWh"),
+        ("SE", "öre/kWh", "öre/kWh"), ("FI", "öre/kWh", "öre/kWh"), ("DK", "ct/kWh", "ct/kWh"),
+        ("DK", "øre/kWh", "øre/kWh")])
+    def test_the_unit_is_written_as_in_the_tariffs_country(
+        self, country: str, written: str, unit: str
+    ) -> None:
+        """go-e writes the Swedish öre for Denmark and Norway too, where it is øre."""
+        found = parse_tariffs([WEST | {"country": country, "unit": written}]).get(240)
+        assert found is not None and found.unit == unit
+
+    def test_the_list_that_comes_with_the_package_has_the_units_of_each_country(self) -> None:
+        units = {(each.country, each.unit) for each in bundled_tariffs()}
+        assert {("DK", "øre/kWh"), ("NO", "øre/kWh"), ("SE", "öre/kWh")} <= units
+        assert not {("DK", "öre/kWh"), ("NO", "öre/kWh")} & units
 
     @pytest.mark.parametrize("entry", [
         "text", None, 5, [WEST], {},
