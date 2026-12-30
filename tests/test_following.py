@@ -5,7 +5,8 @@ import hashlib
 import hmac
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import cast
 
 import aiohttp
 import bcrypt
@@ -31,6 +32,7 @@ from goe_connect.testing import SimulatedCharger
 
 CURRENT = next(one for one in NUMBERS if one.name == "charging_current")
 LOCAL_API = next(one for one in SWITCHES if one.name == "local_api")
+BUTTON_2 = next(one for one in NUMBERS if one.name == "button_current_2")
 
 PASSWORD, SERIAL = "correct horse", "123456"
 
@@ -40,6 +42,20 @@ PBKDF2_HASHED = "433E5ZOdr8oUEqA3vPHLqPH3oBixlvTr"
 BCRYPT_HASHED = "ubGAuZifzsw/rhzkmdPyEqujfF88ace"
 BCRYPT_SALTS = {"123456": "..............CA.uOD/e", "00012345": ".............../.eKC/O",
                 "9": "....................AO"}
+
+
+class Asked:
+    """Counts what a client is asked over HTTP, answered or not."""
+
+    def __init__(self, client: GoeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.times = 0
+        read = client.read
+
+        async def counted(keys: Iterable[str] | None = None) -> Mapping[str, object]:
+            self.times += 1
+            return await read(keys)
+
+        monkeypatch.setattr(client, "read", counted)
 
 
 class Heard:
@@ -567,7 +583,10 @@ async def test_an_unexpected_fault_is_logged_and_the_connection_is_made_again(
     with caplog.at_level(logging.ERROR):
         await charger.push({"amp": 7})
         await until(lambda: charger.connections == 2 and follower.ready)
-    assert "ended unexpectedly" in caplog.text
+    # What went wrong is told as its kind and its place, never as its text.
+    assert "ended unexpectedly: RuntimeError in faulty, line " in caplog.text
+    assert "of the library's own" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
     assert (await follower.read())["amp"] == 7
 
 
@@ -812,8 +831,24 @@ async def test_a_followed_charger_is_set_over_http_and_seen_to_have_taken_it(
     charger.asked.clear()
     await followed.set(CURRENT, 10)
     assert charger.was_set == [("amp", 10)]
-    assert charger.asked == []
+    # Only what the setting needs is asked for, and the live values show that it was taken.
+    assert charger.asked == [(*CURRENT.needs, "rbt")]
     assert (await followed.update()).state.requested_current == 10
+    assert followed.live
+
+
+async def test_what_is_written_back_is_asked_for_and_not_taken_from_the_live_values(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.update()
+    assert followed.live
+    # The first button current was changed, and the live connection did not send it.
+    before = cast(list[int], charger.values["clp"])
+    charger.values["clp"] = [before[0] + 1, *before[1:]]
+    await followed.set(BUTTON_2, before[1] + 1)
+    assert charger.values["clp"] == [before[0] + 1, before[1] + 1, *before[2:]]
 
 
 async def test_a_charger_that_is_only_followed_is_set_over_the_connection(
@@ -873,16 +908,68 @@ async def test_a_live_connection_without_the_car_is_not_read_from(
 
 
 async def test_a_followed_charger_that_does_not_answer_over_http_is_read_live(
-    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
 ) -> None:
     charger.was_silenced = True
     followed = Charger(client, live=follower)
     with pytest.raises(ResponseError):
         await followed.update()
     await follower.start()
+    asked = Asked(client, monkeypatch)
     reading = await followed.update()
-    assert followed.live
     assert reading.values == charger.values
+    # Only for that update: it is not compared yet, so HTTP is asked first every time.
+    assert not followed.live and asked.times == 1
+    assert (await followed.update()).values == charger.values
+    assert not followed.live and asked.times == 2
+    charger.was_silenced = False
+    await followed.update()
+    assert followed.live
+
+
+async def test_a_connection_that_lacks_a_value_is_not_read_from_once_http_answers(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.live_lacks = {"eto", "acs"}
+    followed = Charger(client, live=follower)
+    await follower.start()
+    charger.was_silenced = True
+    assert "eto" not in (await followed.update()).values
+    assert not followed.live
+    charger.was_silenced = False
+    reading = await followed.update()
+    assert not followed.live and followed.live_lacks == ("acs", "eto")
+    assert reading.values["eto"] == charger.values["eto"]
+
+
+async def test_after_an_unfit_connection_none_is_read_from_before_it_is_compared(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.live_lacks = {"eto"}
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.update()
+    assert not followed.live and followed.live_lacks == ("eto",)
+    await charger.drop()
+    await until(lambda: follower.connections == 2 and follower.ready)
+    charger.was_silenced = True
+    # The new connection may lack it too, and without HTTP that cannot be seen.
+    with pytest.raises(ResponseError):
+        await followed.update()
+    charger.was_silenced = False
+    assert "eto" in (await followed.update()).values
+    assert not followed.live
+    # One that has every value is trusted again, also when HTTP is silent at first.
+    charger.live_lacks = set()
+    await charger.drop()
+    await until(lambda: follower.connections == 3 and follower.ready)
+    await followed.update()
+    assert followed.live
+    await charger.drop()
+    await until(lambda: follower.connections == 4 and follower.ready)
+    charger.was_silenced = True
+    assert (await followed.update()).values == charger.values
 
 
 async def test_what_was_asked_for_is_not_given_once_the_live_connection_has_come(
@@ -937,10 +1024,156 @@ async def test_a_setting_the_live_connection_does_not_tell_of_is_asked_for(
     await followed.update()
     charger.asked.clear()
     await followed.set(CURRENT, 10)
-    assert charger.asked == [("amp",)]
+    assert charger.asked == [(*CURRENT.needs, "rbt"), ("amp",)]
+    # A connection that did not send this change may not send others: the charger is asked.
+    assert not followed.live
+    assert followed.live_fault == "did not have a change of: amp"
+    assert (await follower.read())["amp"] != 10
+    assert (await followed.update()).state.requested_current == 10
     charger.ignores = {"amp"}
     with pytest.raises(NotTakenError):
         await followed.set(CURRENT, 12)
+    # Until the connection is made anew, and has what the charger has.
+    await charger.drop()
+    await until(lambda: follower.connections == 2 and follower.ready)
+    await followed.update()
+    assert followed.live and followed.live_fault is None
+
+
+async def test_a_change_the_live_connection_did_not_send_is_found_by_comparing_with_http(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    now = [0.0]
+    followed = Charger(client, live=follower, clock=lambda: now[0])
+    await follower.start()
+    await followed.update()
+    assert followed.live
+    # The charger has another current, and the connection does not tell of it.
+    charger.values["amp"] = 7
+    charger.asked.clear()
+    now[0] = charger_module.CROSS_CHECK_EVERY - 1
+    assert (await followed.update()).state.requested_current != 7
+    assert charger.asked == []
+    now[0] += 1
+    # Differing once is not enough, and nothing that was asked for is in a live reading.
+    reading = await followed.update()
+    assert charger.asked != [] and followed.live
+    assert reading.values == await follower.read() and reading.state.requested_current != 7
+    charger.asked.clear()
+    now[0] += charger_module.CHECK_AGAIN - 1
+    await followed.update()
+    assert charger.asked == [] and followed.live
+    now[0] += 1
+    reading = await followed.update()
+    assert not followed.live and followed.live_differs == ("amp",)
+    assert followed.live_fault == "did not have a change of: amp"
+    assert reading.state.requested_current == 7
+    assert (await followed.update()).state.requested_current == 7
+    # A connection made anew starts with what the charger has, and is read from again.
+    await charger.drop()
+    await until(lambda: follower.connections == 2 and follower.ready)
+    await followed.update()
+    assert followed.live and followed.live_differs == () and followed.live_fault is None
+
+
+async def test_live_values_that_are_only_newer_or_later_do_not_end_the_reading_of_them(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    now = [0.0]
+    followed = Charger(client, live=follower, clock=lambda: now[0])
+    await follower.start()
+    await followed.update()
+    # The first time one differs; the second time the connection has it.
+    charger.values["amp"] = 7
+    now[0] += charger_module.CROSS_CHECK_EVERY
+    await followed.update()
+    await charger.push({"amp": 7})
+    await until(lambda: follower._values["amp"] == 7)
+    now[0] += charger_module.CHECK_AGAIN
+    charger.asked.clear()
+    await followed.update()
+    assert charger.asked != []
+    assert followed.live and followed.live_differs == () and followed.live_behind == ()
+    # The next comparison is a whole interval later.
+    charger.asked.clear()
+    now[0] += charger_module.CROSS_CHECK_EVERY - 1
+    await followed.update()
+    assert charger.asked == []
+    # A value that goes on changing at the charger may only be sent less often.
+    charger.values["eto"] = 4_000_000
+    now[0] += 1
+    await followed.update()
+    charger.values["eto"] = 4_000_100
+    now[0] += charger_module.CHECK_AGAIN
+    await followed.update()
+    assert followed.live and followed.live_differs == ()
+    assert followed.live_behind == ("eto",)
+    # Until a comparison finds nothing that differs.
+    await charger.push({"eto": 4_000_200})
+    await until(lambda: follower._values["eto"] == 4_000_200)
+    now[0] += charger_module.CROSS_CHECK_EVERY
+    await followed.update()
+    assert followed.live and followed.live_behind == ()
+
+
+async def test_a_comparison_that_http_does_not_answer_changes_nothing_and_is_made_later(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [0.0]
+    followed = Charger(client, live=follower, clock=lambda: now[0])
+    await follower.start()
+    await followed.update()
+    charger.values["amp"] = 7
+    asked = Asked(client, monkeypatch)
+    charger.was_silenced = True
+    now[0] += charger_module.CROSS_CHECK_EVERY
+    assert (await followed.update()).values == await follower.read()
+    assert asked.times == 1 and followed.live
+    charger.was_silenced = False
+    # Not at every update: one that is not answered can take as long as the client waits.
+    now[0] += charger_module.CHECK_LATER - 1
+    await followed.update()
+    assert asked.times == 1
+    now[0] += 1
+    await followed.update()
+    assert asked.times == 2 and followed.live
+    # A second look that is not answered is no look: both are made again.
+    charger.was_silenced = True
+    now[0] += charger_module.CHECK_AGAIN
+    await followed.update()
+    assert asked.times == 3 and followed.live
+    charger.was_silenced = False
+    now[0] += charger_module.CHECK_LATER
+    await followed.update()
+    assert followed.live
+    now[0] += charger_module.CHECK_AGAIN
+    await followed.update()
+    assert not followed.live and followed.live_differs == ("amp",)
+
+
+async def test_what_was_asked_for_before_a_live_reading_is_not_taken_for_new_after_a_change(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    followed = Charger(client, live=follower)
+    assert (await followed.update()).values["acs"] == charger.values["acs"]
+    write = client.write
+
+    async def followed_meanwhile(values: Mapping[str, object]) -> None:
+        await write(values)
+        # While the change is waited for, the charger is followed, read live, and changes.
+        await follower.start()
+        await followed.update()
+        assert followed.live
+        await charger.push({"acs": 987_654})
+        await until(lambda: follower._values["acs"] == 987_654)
+        assert (await followed.update()).values["acs"] == 987_654
+
+    monkeypatch.setattr(client, "write", followed_meanwhile)
+    await followed.set(CURRENT, 10)
+    await follower.stop()
+    assert (await followed.update()).values["acs"] == 987_654
 
 
 async def test_a_connection_lost_while_a_value_is_sent_leaves_nothing_behind(

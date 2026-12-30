@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import secrets
+import traceback
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from typing import NoReturn, cast
@@ -345,7 +346,11 @@ class LiveClient:
                     if self._wrong is not None:
                         return
                     if not isinstance(err, GoeError):
-                        _LOGGER.exception("The connection to the charger ended unexpectedly")
+                        # Without its text, which could hold what the charger sent.
+                        place = traceback.extract_tb(err.__traceback__)[-1]
+                        _LOGGER.error(
+                            "The connection to the charger ended unexpectedly: %s in %s, line %s",
+                            type(err).__name__, place.name, place.lineno)
                 await asyncio.sleep(self._pause)
                 self._pause = min(self._pause * 2, LONGEST_PAUSE)
         finally:

@@ -61,6 +61,17 @@ TAKES = 5.0
 LOOK_AGAIN = 0.5
 """Seconds between looking whether it has."""
 
+CROSS_CHECK_EVERY = 300.0
+"""Seconds between comparing what the live connection has with what the charger answers over HTTP.
+A live connection is not known to send every change, and one it did not send would stay old for as
+long as the connection lasts."""
+
+CHECK_AGAIN = 5.0
+"""Seconds until values that differed are compared once more: the live ones may only be newer."""
+
+CHECK_LATER = 30.0
+"""Seconds until a comparison that got no answer over HTTP is tried again."""
+
 RESTARTS = 120.0
 """Seconds a charger gets to start again."""
 
@@ -127,7 +138,22 @@ class Charger:
         were compared last. With any, the live connection is not read from."""
         self.live_fault: str | None = None
         """Why the live connection is not read from though it lacks nothing: what it gave could
-        not be read as a charger's values. Until the connection is made anew."""
+        not be read as a charger's values, or it did not have a change the charger had. Until the
+        connection is made anew."""
+        self.live_differs: tuple[str, ...] = ()
+        """The names of the values that stayed the same over HTTP and stayed another over the live
+        connection, when the two were compared last. With any, the live connection is not read
+        from."""
+        self.live_behind: tuple[str, ...] = ()
+        """The names of the values that changed over HTTP between two looks and did not over the
+        live connection. They may only be sent less often, so the connection is still read from."""
+        self._distrusted = False
+        """Whether a live connection was found unfit, and none was found fit since."""
+        self._check_at = 0.0
+        """When the live values are compared with HTTP next, on the clock."""
+        self._looked: tuple[Mapping[str, object], Mapping[str, object]] | None = None
+        """What HTTP and the live connection gave when values differed, until they are compared
+        once more."""
         self._clock = clock
         self._tracker = StatusTracker()
         self._more: Mapping[str, object] = {}
@@ -172,21 +198,68 @@ class Charger:
         """Where values are read now: the live connection while it has them."""
         return self._live if self._live is not None and self.live else self._sets
 
-    async def _compare(self, asked: Mapping[str, object] | None) -> None:
-        """See whether a live connection that is new has what HTTP gave, or `None` gave nothing."""
+    async def _compare(self, asked: Mapping[str, object]) -> None:
+        """See whether a live connection that is new has what HTTP gave."""
         live = self._live
         if live is None or not live.ready or self._judged == live.connections:
             return
         number, followed = live.connections, await live.read()
-        # Without an answer over HTTP there is nothing to compare with, and nothing else to read.
-        self.live_lacks = () if asked is None else tuple(sorted(set(asked) - set(followed)))
-        self.live_fault = None
-        self._judged = number
+        self.live_lacks = tuple(sorted(set(asked) - set(followed)))
+        self.live_fault, self.live_differs, self.live_behind = None, (), ()
+        self._judged, self._distrusted = number, bool(self.live_lacks)
+        self._looked, self._check_at = None, self._clock() + CROSS_CHECK_EVERY
+
+    def _unfit(self, live: LiveClient, why: str) -> None:
+        """Read no more from this live connection, beside HTTP."""
+        self.live_fault = why
+        self._judged, self._distrusted = live.connections, True
 
     def _misread(self, live: LiveClient, err: GoeError) -> None:
-        """Read no more from this live connection, beside HTTP: what it gave was not a charger's."""
-        self.live_fault = f"{type(err).__name__}: {err}"
-        self._judged = live.connections
+        """What the live connection gave was not a charger's values."""
+        self._unfit(live, f"{type(err).__name__}: {err}")
+
+    def _untried(self) -> LiveClient | None:
+        """A live connection that has the charger's values and is not compared with HTTP yet, for
+        when HTTP does not answer. None once a connection was found unfit: then only a comparison
+        tells whether one can be read from."""
+        live = self._live
+        return None if live is None or not live.ready or self._distrusted else live
+
+    async def _cross_check(self, live: LiveClient) -> None:
+        """Compare the live values with what the charger answers over HTTP, when it is time.
+
+        A value that is the same in two answers over HTTP, and another one in the live values both
+        times, is a change the connection did not send: it is not read from any more. Nothing that
+        was asked for is kept.
+        """
+        now = self._clock()
+        if now < self._check_at:
+            return
+        try:
+            asked = await self._sets.read((*KEYS, *MORE_KEYS))
+            followed = await live.read()
+        except (CannotConnectError, ResponseError):
+            self._looked, self._check_at = None, now + CHECK_LATER
+            return
+        looked, self._looked = self._looked, None
+        if looked is None:
+            if any(key in followed and followed[key] != value for key, value in asked.items()):
+                self._looked, self._check_at = (asked, followed), now + CHECK_AGAIN
+            else:
+                self.live_behind, self._check_at = (), now + CROSS_CHECK_EVERY
+            return
+        asked_before, followed_before = looked
+        self._check_at = now + CROSS_CHECK_EVERY
+        # Not sent: the live value is as it was, and HTTP gave another one both times.
+        still = {key for key, value in asked.items()
+                 if key in followed and key in followed_before and key in asked_before
+                 and followed[key] == followed_before[key] != asked_before[key]
+                 and followed[key] != value}
+        differs = tuple(sorted(key for key in still if asked[key] == asked_before[key]))
+        self.live_behind = tuple(sorted(still - set(differs)))
+        if differs:
+            self.live_differs = differs
+            self._unfit(live, f"did not have a change of: {', '.join(differs)}")
 
     async def update(self) -> Reading:
         """The charger as it is now.
@@ -198,21 +271,25 @@ class Charger:
         """
         reads = self._reads()
         if isinstance(reads, LiveClient):
-            try:
-                return await self._followed(reads)
-            except (CannotConnectError, ResponseError) as err:
-                if not self._asks:
-                    raise
-                # The charger is asked instead, now and until the connection is made anew.
-                self._misread(reads, err)
+            if self._asks:
+                await self._cross_check(reads)
+            if not self._asks or self.live:
+                try:
+                    return await self._followed(reads)
+                except (CannotConnectError, ResponseError) as err:
+                    if not self._asks:
+                        raise
+                    # The charger is asked instead, now and until the connection is made anew.
+                    self._misread(reads, err)
             reads = self._sets
         try:
             raw = await reads.read(KEYS)
         except (CannotConnectError, ResponseError):
-            await self._compare(None)
-            if self._live is None or not self.live:
+            untried = self._untried()
+            if untried is None:
                 raise
-            return await self._followed(self._live)
+            # Only for now: HTTP is asked first again, until the two have been compared.
+            return await self._followed(untried)
         state = self._state(raw)
         now, changes = self._clock(), self._changes
         ran = raw.get("rbt")
@@ -237,7 +314,8 @@ class Charger:
         of them asked for."""
         values = await live.read()
         # What was asked for before is older than what a later reading over HTTP may show.
-        self._more_at = None
+        # Nor is an age from before a change still the age of anything.
+        self._more_at = self._sure_at = None
         return self._reading(self._state(values), values)
 
     def _reading(self, state: ChargerState, values: Mapping[str, object]) -> Reading:
@@ -269,7 +347,7 @@ class Charger:
         async with self._setting:
             raw: Mapping[str, object] = {}
             if setting.needs:
-                raw = await self._reads().read((*setting.needs, EVERY_CHARGER))
+                raw = await self._sets.read((*setting.needs, EVERY_CHARGER))
             there, wanted = setting.on(raw), setting.write(value, raw)
             # Over the live connection it goes on answering, and is seen to have taken it.
             if setting.silences is not None and value == setting.silences and self._asks:
@@ -299,7 +377,7 @@ class Charger:
         if wanted not in CARS:
             raise NotPossibleError("car", "no_choice")
         async with self._setting:
-            raw = await self._reads().read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
+            raw = await self._sets.read((CAR_KEY, *LOWEST_CURRENT.needs, EVERY_CHARGER))
             if CAR_KEY not in raw:
                 raise NotPossibleError("car", "not_there")
             LOWEST_CURRENT.write(wanted.lowest_current, raw)
@@ -377,7 +455,7 @@ class Charger:
             raise NotPossibleError("card", "wrong_form")
         async with self._setting:
             single = f"c{card - 1}i"
-            raw = await self._reads().read(("cards", single, EVERY_CHARGER))
+            raw = await self._sets.read(("cards", single, EVERY_CHARGER))
             cards = raw.get("cards")
             if isinstance(cards, list) and 1 <= card <= len(cast(list[object], cards)):
                 await self._write("cards", only(card - 1, {"rfid": number}))
@@ -400,7 +478,7 @@ class Charger:
             NotTakenError: it said yes, and some seconds later still has other rules.
         """
         async with self._setting:
-            found = (await self._reads().read((RULES, EVERY_CHARGER))).get(RULES)
+            found = (await self._sets.read((RULES, EVERY_CHARGER))).get(RULES)
             if not isinstance(found, list):
                 raise NotPossibleError("schedule", "not_there")
             wanted = list(cast(list[object], found))
@@ -416,11 +494,14 @@ class Charger:
     ) -> None:
         """Wait until the charger has what it was set to, and keep that for the next reading."""
         until = self._clock() + TAKES
-        while not done(now := await self._reads().read(keys)):
+        while not done(now := await (reads := self._reads()).read(keys)):
             if self._clock() >= until:
                 # A live connection is not known to send every change, so the charger is asked.
-                if not done(now := await self._sets.read(keys)):
+                live = reads if self._asks and isinstance(reads, LiveClient) else None
+                if live is None or not done(now := await self._sets.read(keys)):
                     raise NotTakenError(what)
+                # It did not send this one, and may not send others: it is read from no more.
+                self._unfit(live, f"did not have a change of: {', '.join(keys)}")
                 break
             await asyncio.sleep(LOOK_AGAIN)
         self._changes += 1

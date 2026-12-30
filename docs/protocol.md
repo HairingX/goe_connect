@@ -174,8 +174,26 @@ this library's own choice.
   not read from either, until it is made anew; `Charger.live_fault` tells why.
 - Whether every change of every value is sent as `deltaStatus`, also the counters that run all the
   time, such as `rbt` and `lmsc`. The status, the moments worked out from those counters and the
-  wait for a restart lean on it. A setting that is not seen to be taken over the websocket is asked
-  for once over HTTP before it counts as not taken.
+  wait for a restart lean on it. The library guards against it beside an HTTP client, as its own
+  choice:
+  - A setting that is not seen to be taken over the websocket within 5 seconds is asked for once
+    over HTTP before it counts as not taken. When HTTP has it, the connection did not send a
+    change: it is not read from any more, until it is made anew.
+  - Every 5 minutes (`CROSS_CHECK_EVERY`), at an `update()`, the values `Charger` uses are asked
+    for over HTTP and compared with the live ones. When any differ, both are looked at once more
+    5 seconds later, since the live ones may only be newer. A value whose live copy did not move
+    between the two looks, and that HTTP gave as one other value both times, was not sent: the
+    connection is not read from any more, and `Charger.live_differs` names the values. A value
+    HTTP gave differently each time (a counter, the energy) may only be sent less often than it
+    changes: `Charger.live_behind` names it, and the connection is still read from. A look HTTP
+    does not answer changes nothing and is made again half a minute later.
+  - What was asked for at a comparison is never put into a live reading, so every value of a
+    reading is from the same moment.
+  - What a setting writes back with its own value - the other parts of a list or an object - is
+    asked for over HTTP first, never taken from the live values.
+  - A connection that is not yet compared with HTTP, because HTTP did not answer, is read from
+    only in that `update()`; HTTP is asked first every time until the two are compared. Once a
+    connection was found unfit, none is read from before a comparison finds it fit.
 - The longest silence of a healthy charger, with and without a car. If it is longer than 15 seconds,
   the library reconnects needlessly. `LiveClient.longest_silence` keeps it.
 - Which `requestId` the answer to a signed message carries. B's description shows the number

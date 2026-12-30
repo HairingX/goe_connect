@@ -81,6 +81,14 @@ async def follow(session: aiohttp.ClientSession) -> None:
 - Beside a `GoeClient`, the first `update()` of each connection asks over HTTP and compares: a
   connection that lacks a value HTTP gives is not read from, and `charger.live_lacks` names them.
   A live reading that fails is asked for over HTTP instead; `charger.live_fault` tells why.
+  Until it is compared, a connection is read from only in an `update()` that HTTP does not answer,
+  and not at all once one was found unfit.
+- Beside a `GoeClient`, the live values are compared with HTTP every 5 minutes, at an `update()`.
+  A value that stays one thing over HTTP and another over the connection was not sent: the charger
+  is then asked over HTTP until the connection is made anew, and `charger.live_differs` names the
+  values. The same holds for a setting that was taken and did not show in the live values.
+  `charger.live_behind` names values that only came late. Nothing asked for is put into a live
+  reading, and what `set()` writes back is always asked for first.
 - `start()` returns when every value is there, or raises: `CannotConnectError`, `WrongPasswordError`,
   or `ResponseError` for a charger that connects and does not send its values.
 - A connection that is lost, or silent for 15 seconds, is made again by itself: after 5 seconds, and
