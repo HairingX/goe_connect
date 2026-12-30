@@ -157,6 +157,25 @@ class TestReadingGoEsPresentList:
         found = await fetch_tariffs(session, url=url)
         assert isinstance(found, Tariffs) and [each.id for each in found] == [240, 241]
 
+    async def test_a_list_that_comes_in_many_pieces_is_read_whole(
+        self, session: aiohttp.ClientSession, serve: Callable[[Answer], Awaitable[str]]
+    ) -> None:
+        """go-e's list is 1 MB, which a server does not send in one piece."""
+        many = [WEST | {"id": number, "p": [1.5] * 200} for number in range(3000)]
+
+        async def in_pieces(request: web.Request) -> web.StreamResponse:
+            body = json.dumps(many).encode()
+            assert len(body) > 3_000_000
+            response = web.StreamResponse()
+            await response.prepare(request)
+            for start in range(0, len(body), 10_000):
+                await response.write(body[start:start + 10_000])
+            await response.write_eof()
+            return response
+
+        found = await fetch_tariffs(session, url=await serve(in_pieces))
+        assert len(found) == 3000
+
     @pytest.mark.parametrize(("body", "status", "why"), [
         ("[]", 200, "no tariff"), ("<html>Sign in</html>", 200, "not JSON"),
         ("", 200, "not JSON"), (b"\xff\xfe", 200, "not JSON"), ('{"id": 240}', 200, "not a list"),

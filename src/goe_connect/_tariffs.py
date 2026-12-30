@@ -148,7 +148,12 @@ async def fetch_tariffs(
     """
     try:
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as response:
-            status, body = response.status, await response.content.read(LARGEST_LIST + 1)
+            status, body = response.status, bytearray()
+            # It comes in pieces. No more of it is taken than a list can be.
+            async for piece in response.content.iter_any():
+                body += piece
+                if len(body) > LARGEST_LIST:
+                    break
     except TimeoutError as err:
         raise CannotConnectError(f"no answer within {timeout:g} s") from err
     except (aiohttp.ClientError, OSError, ValueError) as err:
