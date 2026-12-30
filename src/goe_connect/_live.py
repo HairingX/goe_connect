@@ -35,10 +35,16 @@ _LOGGER = logging.getLogger(__name__)
 
 
 DIGITS = 10
-"""The digits the charger writes a number with decimals in over HTTP. Measured 2026-12-30 on a
-go-eCharger_V5 with firmware 59.4: all 13 such numbers of `GET /api/status` were their value in
-10 digits, 10 of them of a number of 32 bits. The websocket sends the number itself, which made
-each of them another number than HTTP gave, and the comparison of the two find a difference."""
+"""The digits the charger writes a number with decimals in over HTTP, those before the point
+counted too: 71.27127838, 4522.160966 and 0.159999996. Measured 2026-12-30 on a go-eCharger_V5
+with firmware 59.4: all 13 such numbers of `GET /api/status` were so, 11 of them numbers of 32
+bits. The websocket sends the number itself, which made each of them another number than HTTP
+gave, and the comparison of the two find a difference."""
+
+
+def as_http_writes(number: float) -> float:
+    """A number as the charger writes it over HTTP: `DIGITS` digits, those before the point too."""
+    return round(number, max(0, DIGITS - len(str(int(abs(number))))))
 
 
 def from_messagepack(frame: bytes) -> object:
@@ -49,7 +55,7 @@ def from_messagepack(frame: bytes) -> object:
     project reads frames without that byte as well, which is not measured here.
 
     Texts the charger sends as bytes are made texts, and NaN and Infinity are None. A number with
-    decimals is rounded to `DIGITS` digits, which is how the charger writes it over HTTP. So what
+    decimals is rounded as the charger writes it over HTTP (`as_http_writes`). So what
     comes out is what `from_json` gives for the same message.
 
     Raises:
@@ -69,7 +75,7 @@ def _plain(value: object) -> object:
     if isinstance(value, bytes):
         return value.decode(errors="replace")
     if isinstance(value, float):
-        return float(f"{value:.{DIGITS}g}") if math.isfinite(value) else None
+        return as_http_writes(value) if math.isfinite(value) else None
     if isinstance(value, dict):
         return {key if isinstance(key, str) else str(_plain(key)): _plain(each)
                 for key, each in cast(dict[object, object], value).items()}

@@ -48,6 +48,12 @@ MORE_KEYS = tuple(sorted(
 MORE_EVERY = 30.0
 """Seconds between readings of them: they seldom change, and every value loads the charger."""
 
+NOT_COMPARED = frozenset({"scan"})
+"""Values the websocket gives in another form than HTTP, so that the two never agree. `scan`, the
+networks in reach: the websocket gave the last of 14 as an empty object (measured 2026-12-30 on a
+go-eCharger_V5 with firmware 59.4), which is most likely a message that is cut short. Only their
+number is read, and that was the same."""
+
 EVERY_CHARGER = "rbt"
 """Asked for along with what a charger can lack, as an answer without any value is an error."""
 
@@ -254,7 +260,8 @@ class Charger:
             return
         looked, self._looked = self._looked, None
         if looked is None:
-            if any(key in followed and followed[key] != value for key, value in asked.items()):
+            if any(key in followed and followed[key] != value for key, value in asked.items()
+                   if key not in NOT_COMPARED):
                 self._looked, self._check_at = (asked, followed), now + CHECK_AGAIN
             else:
                 self.live_behind, self._check_at = (), now + CROSS_CHECK_EVERY
@@ -263,7 +270,8 @@ class Charger:
         self._check_at = now + CROSS_CHECK_EVERY
         # Not sent: the live value is as it was, and HTTP gave another one both times.
         still = {key for key, value in asked.items()
-                 if key in followed and key in followed_before and key in asked_before
+                 if key not in NOT_COMPARED
+                 and key in followed and key in followed_before and key in asked_before
                  and followed[key] == followed_before[key] != asked_before[key]
                  and followed[key] != value}
         differs = tuple(sorted(key for key in still if asked[key] == asked_before[key]))
