@@ -42,7 +42,18 @@ class Tariff:
     supplier: str
     name: str
     unit: str
-    """What its prices are counted in, as go-e writes it: öre/kWh, ct/kWh or p/kWh."""
+    """What its prices are counted in: øre/kWh, öre/kWh, ct/kWh or p/kWh."""
+
+
+WRITTEN_WITH_OE = frozenset({"DK", "NO"})
+"""The countries that write ø. go-e writes the Swedish öre for Denmark and Norway too."""
+
+
+def _unit(unit: str, country: str) -> str:
+    """The unit as it is written in the tariff's country."""
+    if country in WRITTEN_WITH_OE:
+        return unit.replace("ö", "ø").replace("Ö", "Ø")
+    return unit
 
 
 def _text(raw: Mapping[str, object], key: str) -> str | None:
@@ -61,7 +72,9 @@ def _tariff(raw: object) -> Tariff | None:
             or country is None or len(country) != 2 or not country.isalpha()
             or supplier is None or name is None or unit is None):
         return None
-    return Tariff(id=number, country=country.upper(), supplier=supplier, name=name, unit=unit)
+    country = country.upper()
+    return Tariff(
+        id=number, country=country, supplier=supplier, name=name, unit=_unit(unit, country))
 
 
 @dataclass(frozen=True, kw_only=True, match_args=False)

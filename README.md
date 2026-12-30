@@ -144,11 +144,12 @@ A copy of that list comes with this package, so it is there without the internet
 from goe_connect import bundled_tariffs, fetch_tariffs
 
 known = bundled_tariffs()
-tariff = known.get(240)   # country "DK", supplier, name, and unit "öre/kWh"
+tariff = known.get(240)   # country "DK", supplier, name, and unit "øre/kWh"
 known = known.with_newer(await fetch_tariffs(session))   # go-e's present list, on top
 ```
 
-- `Tariff.unit` is what the charger's price limit and present price are counted in.
+- `Tariff.unit` is what the charger's price limit and present price are counted in. go-e writes the
+  Swedish öre for Denmark and Norway too; here it is øre for those two.
 - `Tariffs.countries()`, `suppliers()` and `of()` are the three steps of choosing one; set its `id`
   as `price_area`.
 - `fetch_tariffs()` raises when go-e's server does not answer with its list. Put what it gives on
