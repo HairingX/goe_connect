@@ -98,6 +98,11 @@ class SimulatedCharger:
         """Its address, with the port."""
         return self._server.make_url("").authority
 
+    @property
+    def open_connections(self) -> int:
+        """How many websocket connections are open now."""
+        return len(self._sockets)
+
     async def __aenter__(self) -> Self:
         """Start it."""
         await self._server.start_server()

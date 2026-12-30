@@ -1003,6 +1003,16 @@ async def test_a_live_connection_whose_values_cannot_be_read_gives_way_to_http(
     assert followed.live and followed.live_fault is None
 
 
+async def test_the_simulated_charger_tells_how_many_connections_are_open(
+    follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    assert charger.open_connections == 0
+    await follower.start()
+    assert charger.open_connections == 1
+    await follower.stop()
+    await until(lambda: charger.open_connections == 0)
+
+
 async def test_a_live_connection_alone_whose_values_cannot_be_read_is_an_error(
     follower: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
