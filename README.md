@@ -134,6 +134,27 @@ async def slower(charger: Charger) -> None:
   Show it to electricians only.
 - `DETAILS` are the values to be read.
 
+## The price area
+
+A charger with flexible prices has only a number for where its prices come from: the setting
+`price_area`. go-e's app shows it as a country, a supplier and a tariff, from a list go-e publishes.
+A copy of that list comes with this package, so it is there without the internet:
+
+```python
+from goe_connect import bundled_tariffs, fetch_tariffs
+
+known = bundled_tariffs()
+tariff = known.get(240)   # country "DK", supplier, name, and unit "öre/kWh"
+known = known.with_newer(await fetch_tariffs(session))   # go-e's present list, on top
+```
+
+- `Tariff.unit` is what the charger's price limit and present price are counted in.
+- `Tariffs.countries()`, `suppliers()` and `of()` are the three steps of choosing one; set its `id`
+  as `price_area`.
+- `fetch_tariffs()` raises when go-e's server does not answer with its list. Put what it gives on
+  those already known with `with_newer()`: a tariff go-e has taken off its list stays, as a charger
+  can still be set to it.
+
 ## Finding out what a value means
 
 A charger has more values than are understood here. `Charger.read_everything()` gives them all, and:

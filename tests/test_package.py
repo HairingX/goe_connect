@@ -12,6 +12,10 @@ def test_it_ships_its_types() -> None:
     assert importlib.resources.files(goe_connect).joinpath("py.typed").is_file()
 
 
+def test_it_ships_go_es_list_of_tariffs() -> None:
+    assert importlib.resources.files(goe_connect).joinpath("tariffs.json").is_file()
+
+
 def test_its_version_is_the_one_it_was_installed_as() -> None:
     assert goe_connect.__version__ == importlib.metadata.version("goe_connect")
 

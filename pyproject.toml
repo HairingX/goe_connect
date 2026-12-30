@@ -51,7 +51,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 # PEP 561: tells a type checker the package ships its own types, so a consumer does not have
 # to silence the import.
-goe_connect = ["py.typed", "example.json"]
+goe_connect = ["py.typed", "example.json", "tariffs.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

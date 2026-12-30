@@ -3,7 +3,8 @@
 `Charger` reads a charger, says what it is doing and when it means to charge, and sets it. With a
 `LiveClient` it has every value the moment the charger sends it, without asking. What can
 be set is in `NUMBERS`, `SWITCHES`, `CHOICES`, `TIMES`, `TEXTS` and `PRIVATE_TEXTS`, what it can be
-told to do in `ACTIONS`, and what else it tells in `DETAILS`.
+told to do in `ACTIONS`, and what else it tells in `DETAILS`. Which country, supplier and tariff a
+price area is, and the unit of its prices, is in go-e's list of tariffs: `bundled_tariffs`.
 """
 from importlib.metadata import version as _installed_version
 
@@ -45,6 +46,15 @@ from ._settings import (
 )
 from ._state import CarState, ChargerError, ChargerState, Force, Mode, Reason, parse_state
 from ._status import ChargingStatus, StatusTracker
+from ._tariffs import (
+    TARIFFS_URL,
+    NotATariffListError,
+    Tariff,
+    Tariffs,
+    bundled_tariffs,
+    fetch_tariffs,
+    parse_tariffs,
+)
 from ._survey import compare_forms, forms, lacking, not_understood
 
 __version__ = _installed_version("goe_connect")
@@ -78,6 +88,7 @@ __all__ = [
     "LiveClient",
     "Mode",
     "NotAChargerError",
+    "NotATariffListError",
     "NotPossibleError",
     "NotTakenError",
     "NumberSetting",
@@ -90,14 +101,19 @@ __all__ = [
     "Setting",
     "StatusTracker",
     "SwitchSetting",
+    "TARIFFS_URL",
+    "Tariff",
+    "Tariffs",
     "TextSetting",
     "TimeSetting",
     "ValueChange",
     "ValueMatch",
     "WrongPasswordError",
+    "bundled_tariffs",
     "car",
     "changes",
     "compare_forms",
+    "fetch_tariffs",
     "flatten",
     "forms",
     "lacking",
@@ -106,6 +122,7 @@ __all__ = [
     "not_understood",
     "offered",
     "parse_state",
+    "parse_tariffs",
     "redact",
     "restless",
     "rules",
