@@ -84,12 +84,16 @@ async def follow(session: aiohttp.ClientSession) -> None:
   Until it is compared, a connection is read from only in an `update()` that HTTP does not answer,
   and not at all once one was found unfit.
 - Beside a `GoeClient`, the live values are compared with HTTP every 5 minutes, at an `update()`.
-  A value that stays one thing over HTTP and another over the connection was not sent: the charger
-  is then asked over HTTP until the connection is made anew, and `charger.live_differs` names the
-  values. The same holds for a setting that was taken and did not show in the live values.
-  `charger.live_behind` names values that only came late. `charger.distrust_live(why)` does the
-  same for a reader that finds a live reading wrong itself. Nothing asked for is put into a live
-  reading, and what `set()` writes back is always asked for first.
+  A value that stays one thing over HTTP and another over the connection was not sent: that value
+  is then asked for over HTTP every 30 seconds, until the connection is made anew, and
+  `charger.live_differs` names such values. Everything else is still read from the connection.
+  The same holds for a setting that was taken and did not show in the live values. A connection
+  that leaves out more than 5 values is not read from at all: the charger is then asked for
+  everything over HTTP. A value that is asked for has no value while HTTP does not answer.
+  `charger.live_behind` names values that only came late. `charger.distrust_live(why)` stops the
+  reading from a connection for a reader that finds a live reading wrong itself. Apart from the
+  values in `live_differs`, nothing asked for is put into a live reading, and what `set()` writes
+  back is always asked for first.
 - `start()` returns when every value is there, or raises: `CannotConnectError`, `WrongPasswordError`,
   or `ResponseError` for a charger that connects and does not send its values.
 - A connection that is lost, or silent for 15 seconds, is made again by itself: after 5 seconds, and
