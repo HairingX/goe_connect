@@ -170,7 +170,8 @@ this library's own choice.
 - Whether every value of `GET /api/status` is in `fullStatus`. Beside an HTTP client, `Charger`
   therefore compares each new connection with what HTTP gives, and reads from it only when it lacks
   none of those values; `Charger.live_lacks` names what it lacked. `LiveClient.full_status_keys`
-  names what the last full status had.
+  names what the last full status had. A connection whose values cannot be read as a charger's is
+  not read from either, until it is made anew; `Charger.live_fault` tells why.
 - Whether every change of every value is sent as `deltaStatus`, also the counters that run all the
   time, such as `rbt` and `lmsc`. The status, the moments worked out from those counters and the
   wait for a restart lean on it. A setting that is not seen to be taken over the websocket is asked

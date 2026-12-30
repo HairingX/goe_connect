@@ -969,3 +969,51 @@ async def test_the_connections_and_the_question_for_the_password_are_counted(
     await following.start()
     assert (following.connections, following.password_asked) == (2, True)
     await following.stop()
+
+
+async def test_a_live_connection_whose_values_cannot_be_read_gives_way_to_http(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.update()
+    assert followed.live and followed.live_fault is None
+    read = follower.read
+
+    async def without_a_serial(keys: object = None) -> Mapping[str, object]:
+        return {**await read(), "sse": None}
+
+    with monkeypatch.context() as patched:
+        patched.setattr(follower, "read", without_a_serial)
+        charger.asked.clear()
+        reading = await followed.update()
+        assert reading.state.serial == charger.values["sse"]
+        assert charger.asked != []
+        assert not followed.live
+        assert followed.live_fault == "NotAChargerError: the answer has no serial number, sse"
+        # A connection made anew is tried again, and gives way again.
+        await follower.stop()
+        await follower.start()
+        assert (await followed.update()).state.serial == charger.values["sse"]
+        assert not followed.live and followed.live_fault is not None
+    await follower.stop()
+    await follower.start()
+    await followed.update()
+    assert followed.live and followed.live_fault is None
+
+
+async def test_a_live_connection_alone_whose_values_cannot_be_read_is_an_error(
+    follower: LiveClient, charger: SimulatedCharger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    followed = Charger(live=follower)
+    await follower.start()
+    read = follower.read
+
+    async def without_a_serial(keys: object = None) -> Mapping[str, object]:
+        return {**await read(), "sse": None}
+
+    monkeypatch.setattr(follower, "read", without_a_serial)
+    with pytest.raises(ResponseError):
+        await followed.update()
+    assert followed.live

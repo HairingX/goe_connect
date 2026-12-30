@@ -14,6 +14,7 @@ from ._cars import CARS, Car, car, with_it
 from ._client import (
     CannotConnectError,
     GoeClient,
+    GoeError,
     NotAChargerError,
     NotTakenError,
     ResponseError,
@@ -124,6 +125,9 @@ class Charger:
         self.live_lacks: tuple[str, ...] = ()
         """The names of the values HTTP gave and the live connection did not have, when the two
         were compared last. With any, the live connection is not read from."""
+        self.live_fault: str | None = None
+        """Why the live connection is not read from though it lacks nothing: what it gave could
+        not be read as a charger's values. Until the connection is made anew."""
         self._clock = clock
         self._tracker = StatusTracker()
         self._more: Mapping[str, object] = {}
@@ -150,7 +154,8 @@ class Charger:
         live = self._live
         if live is None or not live.ready:
             return False
-        return not self._asks or (self._judged == live.connections and not self.live_lacks)
+        return not self._asks or (
+            self._judged == live.connections and not self.live_lacks and self.live_fault is None)
 
     def listen(self, heard: Callable[[], None]) -> Callable[[], None]:
         """Call `heard` when the live connection has a new value, and when it comes or is lost.
@@ -175,7 +180,13 @@ class Charger:
         number, followed = live.connections, await live.read()
         # Without an answer over HTTP there is nothing to compare with, and nothing else to read.
         self.live_lacks = () if asked is None else tuple(sorted(set(asked) - set(followed)))
+        self.live_fault = None
         self._judged = number
+
+    def _misread(self, live: LiveClient, err: GoeError) -> None:
+        """Read no more from this live connection, beside HTTP: what it gave was not a charger's."""
+        self.live_fault = f"{type(err).__name__}: {err}"
+        self._judged = live.connections
 
     async def update(self) -> Reading:
         """The charger as it is now.
@@ -187,7 +198,14 @@ class Charger:
         """
         reads = self._reads()
         if isinstance(reads, LiveClient):
-            return await self._followed(reads)
+            try:
+                return await self._followed(reads)
+            except (CannotConnectError, ResponseError) as err:
+                if not self._asks:
+                    raise
+                # The charger is asked instead, now and until the connection is made anew.
+                self._misread(reads, err)
+            reads = self._sets
         try:
             raw = await reads.read(KEYS)
         except (CannotConnectError, ResponseError):
@@ -208,7 +226,10 @@ class Charger:
         await self._compare(values)
         if self._live is not None and self.live:
             # The live connection came meanwhile, and what it has is newer than what was asked for.
-            return await self._followed(self._live)
+            try:
+                return await self._followed(self._live)
+            except (CannotConnectError, ResponseError) as err:
+                self._misread(self._live, err)
         return self._reading(state, values)
 
     async def _followed(self, live: LiveClient) -> Reading:
