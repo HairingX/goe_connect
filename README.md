@@ -70,6 +70,7 @@ async def follow(session: aiohttp.ClientSession) -> None:
         print("something changed, live" if charger.live else "the connection is lost")
 
     charger.listen(changed)
+    reading = await charger.update()   # asked once, to see that the connection lacks nothing
     reading = await charger.update()   # from what the charger sent; it is not asked
     ...
     await live.stop()
@@ -77,6 +78,8 @@ async def follow(session: aiohttp.ClientSession) -> None:
 
 - The password is the charger's own, the one that is set in go-e's app. A charger without one is
   followed without.
+- Beside a `GoeClient`, the first `update()` of each connection asks over HTTP and compares: a
+  connection that lacks a value HTTP gives is not read from, and `charger.live_lacks` names them.
 - `start()` returns when every value is there, or raises: `CannotConnectError`, `WrongPasswordError`,
   or `ResponseError` for a charger that connects and does not send its values.
 - A connection that is lost, or silent for 15 seconds, is made again by itself: after 5 seconds, and

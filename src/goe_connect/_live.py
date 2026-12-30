@@ -185,6 +185,10 @@ class LiveClient:
         """How many it did not answer in time."""
         self.full_status_keys: tuple[str, ...] = ()
         """The names of the values in the last complete full status, without what changed since."""
+        self.connections = 0
+        """How many connections have had every value: each one starts from nothing."""
+        self.password_asked = False
+        """Whether the charger asked for the password on the last connection it said hello on."""
 
     @property
     def host(self) -> str:
@@ -265,6 +269,10 @@ class LiveClient:
         This is the bare API: nothing is checked first. `Charger.set` checks, and sees that the
         charger has taken it.
 
+        A charger answers a signed value twice: the message around it, and the value. A yes to the
+        message alone, with no answer to the value some seconds later, is taken as a yes, which is
+        not known to be right (`docs/protocol.md`). `writes_answered_around` counts them.
+
         Raises:
             CannotConnectError: there is no connection, or the charger did not answer.
             WrongPasswordError: the charger no longer takes the password.
@@ -308,6 +316,10 @@ class LiveClient:
             raise CannotConnectError(f"no answer within {self._timeout:g} s") from err
         finally:
             del self._waiting[number]
+            if answer.done() and not answer.cancelled():
+                # A connection lost while it was sent has left its error here, which is told
+                # by the sending already.
+                answer.exception()
 
     async def _send(self, socket: aiohttp.ClientWebSocketResponse, message: object) -> None:
         text = json.dumps(message, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
@@ -362,6 +374,7 @@ class LiveClient:
                     f"no values within {self._timeout:g} s, and {self.not_understood} frames "
                     "that could not be read") from err
             self._socket, since = socket, clock()
+            self.connections += 1
             if not first.done():
                 first.set_result(None)
             self._tell()
@@ -411,6 +424,7 @@ class LiveClient:
             self._serial = None if serial is None else str(serial)
             self._secured = message.get("secured") is True
             self._device = str(message.get("devicetype") or "")
+            self.password_asked = False
         elif kind == "authRequired":
             await self._log_in(socket, message)
         elif kind == "authError":
@@ -428,6 +442,7 @@ class LiveClient:
     async def _log_in(
         self, socket: aiohttp.ClientWebSocketResponse, message: Mapping[str, object]
     ) -> None:
+        self.password_asked = True
         if self._password is None:
             raise WrongPasswordError("the charger asks for a password, and none was given")
         token1, token2 = message.get("token1"), message.get("token2")

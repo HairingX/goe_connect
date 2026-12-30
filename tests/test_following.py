@@ -1,5 +1,6 @@
 """Following a charger over its websocket, on the simulated charger."""
 import asyncio
+import gc
 import hashlib
 import hmac
 import json
@@ -18,12 +19,14 @@ from goe_connect import (
     ChargingStatus,
     GoeClient,
     LiveClient,
+    NotTakenError,
     RefusedError,
     ResponseError,
     WrongPasswordError,
 )
 from goe_connect import _charger as charger_module
 from goe_connect import _live as module
+from goe_connect._state import KEYS
 from goe_connect.testing import SimulatedCharger
 
 CURRENT = next(one for one in NUMBERS if one.name == "charging_current")
@@ -201,9 +204,13 @@ async def test_a_charger_that_never_sends_the_last_part_is_an_error(
         json.dumps({"type": "hello", "serial": SERIAL}),
         json.dumps({"type": "fullStatus", "partial": True, "status": {"car": 1}}),
         "no json", b"\xff\xfe"]
-    following = LiveClient(session, charger.host, timeout=0.1)
+    following = LiveClient(session, charger.host, timeout=5.0)
+    starting = asyncio.create_task(following.start())
+    # Connecting gets its time; only the wait for the values is short.
+    await until(lambda: charger.connections == 1)
+    following._timeout = 0.05
     with pytest.raises(ResponseError, match="2 frames"):
-        await following.start()
+        await starting
     assert not following.ready
     assert following._task is None
     with pytest.raises(CannotConnectError):
@@ -508,13 +515,16 @@ async def test_the_longest_silence_between_two_messages_is_kept(
 async def test_the_pause_grows_while_no_connection_has_the_values(
     session: aiohttp.ClientSession, charger: SimulatedCharger
 ) -> None:
-    following = LiveClient(session, charger.host, timeout=0.05)
+    following = LiveClient(session, charger.host, timeout=5.0)
     try:
         await following.start()
+        # Connecting was given its time; a charger that then says nothing is not waited for long.
+        following._timeout = 0.05
         charger.opens_with = []
         await charger.drop()
         await until(lambda: following._pause == 0.04 and charger.connections >= 4)
         assert not following.ready
+        following._timeout = 5.0
         charger.opens_with = None
         await until(lambda: following.ready)
     finally:
@@ -730,7 +740,12 @@ async def test_a_followed_charger_is_read_without_asking_it(
     followed = Charger(client, live=follower)
     assert not followed.live
     await follower.start()
-    assert followed.live
+    # It is first seen to have what HTTP gives.
+    assert not followed.live
+    await followed.update()
+    assert followed.live and followed.live_lacks == ()
+    assert charger.asked != []
+    charger.asked.clear()
     reading = await followed.update()
     assert charger.asked == []
     assert reading.values == charger.values
@@ -793,6 +808,8 @@ async def test_a_followed_charger_is_set_over_http_and_seen_to_have_taken_it(
 ) -> None:
     followed = Charger(client, live=follower)
     await follower.start()
+    await followed.update()
+    charger.asked.clear()
     await followed.set(CURRENT, 10)
     assert charger.was_set == [("amp", 10)]
     assert charger.asked == []
@@ -819,3 +836,136 @@ async def test_a_followed_charger_whose_http_api_is_switched_off_goes_silent_the
     await followed.set(LOCAL_API, False)
     assert charger.was_silenced
     assert (await followed.update()).values["hai"] is False
+
+
+# What the live connection is trusted with
+
+
+async def test_a_live_connection_that_lacks_a_value_is_not_read_from(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.live_lacks = {"eto", "acs"}
+    followed = Charger(client, live=follower)
+    await follower.start()
+    reading = await followed.update()
+    assert not followed.live
+    assert followed.live_lacks == ("acs", "eto")
+    assert reading.values["eto"] == charger.values["eto"]
+    charger.asked.clear()
+    await followed.update()
+    assert charger.asked != []
+    # Another connection is judged anew.
+    charger.live_lacks = set()
+    await follower.stop()
+    await follower.start()
+    await followed.update()
+    assert followed.live and followed.live_lacks == ()
+
+
+async def test_a_live_connection_without_the_car_is_not_read_from(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.live_lacks = {"car"}
+    followed = Charger(client, live=follower)
+    await follower.start()
+    assert (await followed.update()).values["car"] == 4
+    assert not followed.live
+
+
+async def test_a_followed_charger_that_does_not_answer_over_http_is_read_live(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    charger.was_silenced = True
+    followed = Charger(client, live=follower)
+    with pytest.raises(ResponseError):
+        await followed.update()
+    await follower.start()
+    reading = await followed.update()
+    assert followed.live
+    assert reading.values == charger.values
+
+
+async def test_what_was_asked_for_is_not_given_once_the_live_connection_has_come(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    followed = Charger(client, live=follower)
+    answered, go_on = asyncio.Event(), asyncio.Event()
+    read = client.read
+
+    async def held(keys: object = None) -> Mapping[str, object]:
+        found = await read(KEYS)
+        answered.set()
+        await go_on.wait()
+        return found
+
+    monkeypatch.setattr(client, "read", held)
+    reading = asyncio.create_task(followed.update())
+    await answered.wait()
+    monkeypatch.setattr(client, "read", read)
+    # The charger has answered; before the answer is used, it is followed and counts on.
+    await follower.start()
+    await charger.push({"eto": 4_000_000})
+    await until(lambda: follower._values["eto"] == 4_000_000)
+    go_on.set()
+    assert (await reading).values["eto"] == 4_000_000
+    assert followed.live
+
+
+async def test_what_changed_while_followed_is_asked_for_anew_afterwards(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger
+) -> None:
+    followed = Charger(client, live=follower)
+    assert (await followed.update()).values["acs"] == charger.values["acs"]
+    await follower.start()
+    await followed.update()
+    await charger.push({"acs": 987_654})
+    await until(lambda: follower._values["acs"] == 987_654)
+    assert (await followed.update()).values["acs"] == 987_654
+    await follower.stop()
+    assert (await followed.update()).values["acs"] == 987_654
+
+
+async def test_a_setting_the_live_connection_does_not_tell_of_is_asked_for(
+    client: GoeClient, follower: LiveClient, charger: SimulatedCharger,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(charger_module, "TAKES", 0.01)
+    charger.tells_changes = False
+    followed = Charger(client, live=follower)
+    await follower.start()
+    await followed.update()
+    charger.asked.clear()
+    await followed.set(CURRENT, 10)
+    assert charger.asked == [("amp",)]
+    charger.ignores = {"amp"}
+    with pytest.raises(NotTakenError):
+        await followed.set(CURRENT, 12)
+
+
+async def test_a_connection_lost_while_a_value_is_sent_leaves_nothing_behind(
+    follower: LiveClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def broken(_text: str) -> None:
+        follower._lost()
+        raise aiohttp.ClientConnectionResetError("gone")
+
+    await follower.start()
+    monkeypatch.setattr(follower._socket, "send_str", broken)
+    with pytest.raises(CannotConnectError):
+        await follower.write({"amp": 10})
+    gc.collect()
+    assert "never retrieved" not in caplog.text
+
+
+async def test_the_connections_and_the_question_for_the_password_are_counted(
+    session: aiohttp.ClientSession, charger: SimulatedCharger
+) -> None:
+    following = LiveClient(session, charger.host, PASSWORD, timeout=5.0)
+    await following.start()
+    assert (following.connections, following.password_asked) == (1, False)
+    await following.stop()
+    charger.password = PASSWORD
+    await following.start()
+    assert (following.connections, following.password_asked) == (2, True)
+    await following.stop()

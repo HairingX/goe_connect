@@ -19,9 +19,11 @@ Home Assistant integration `ha_goe_connect` is built on it.
   meter again. The settings and details can be half a minute older, never more.
 - Over the websocket (`_live.py`) the values are the charger's own, as it sends each change. They
   are thrown away the moment the connection is lost or goes silent, before anything else is done:
-  a value is never older than its connection. go-e does not document the websocket, so each thing
-  the code leans on is one that two other projects found independently; `docs/protocol.md` names
-  what one alone reports and what still has to be measured on a real charger.
+  a value is never older than its connection. go-e does not document the websocket, so what
+  the code leans on is what two other projects found independently, with one exception: which
+  chargers hash the password with bcrypt when they do not name it rests on one project for each
+  kind. `docs/protocol.md` names what one alone reports and what still has to be measured on a
+  real charger.
 - What others report counts as known when go-e says so, when two saw it independently, or when it
   was measured here. Else it is in `docs/protocol.md` as reported, and the code does not lean on it.
 - A value that is missing or of the wrong kind is None, never 0 and never guessed.

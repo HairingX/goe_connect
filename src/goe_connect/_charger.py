@@ -119,6 +119,11 @@ class Charger:
         self._asks = client is not None
         """Whether the charger is set, and read without a live connection, over HTTP."""
         self._live = live
+        self._judged = 0
+        """The live connection, by its number, that was compared with what HTTP gives."""
+        self.live_lacks: tuple[str, ...] = ()
+        """The names of the values HTTP gave and the live connection did not have, when the two
+        were compared last. With any, the live connection is not read from."""
         self._clock = clock
         self._tracker = StatusTracker()
         self._more: Mapping[str, object] = {}
@@ -137,8 +142,15 @@ class Charger:
 
     @property
     def live(self) -> bool:
-        """Whether readings come from the live connection now, and so are not asked for."""
-        return self._live is not None and self._live.ready
+        """Whether readings come from the live connection now, and so are not asked for.
+
+        Beside an HTTP client a live connection is first compared with it, by the next `update`:
+        it is read from only when it has every value HTTP gives.
+        """
+        live = self._live
+        if live is None or not live.ready:
+            return False
+        return not self._asks or (self._judged == live.connections and not self.live_lacks)
 
     def listen(self, heard: Callable[[], None]) -> Callable[[], None]:
         """Call `heard` when the live connection has a new value, and when it comes or is lost.
@@ -153,7 +165,17 @@ class Charger:
 
     def _reads(self) -> GoeClient | LiveClient:
         """Where values are read now: the live connection while it has them."""
-        return self._live if self._live is not None and self._live.ready else self._sets
+        return self._live if self._live is not None and self.live else self._sets
+
+    async def _compare(self, asked: Mapping[str, object] | None) -> None:
+        """See whether a live connection that is new has what HTTP gave, or `None` gave nothing."""
+        live = self._live
+        if live is None or not live.ready or self._judged == live.connections:
+            return
+        number, followed = live.connections, await live.read()
+        # Without an answer over HTTP there is nothing to compare with, and nothing else to read.
+        self.live_lacks = () if asked is None else tuple(sorted(set(asked) - set(followed)))
+        self._judged = number
 
     async def update(self) -> Reading:
         """The charger as it is now.
@@ -165,21 +187,39 @@ class Charger:
         """
         reads = self._reads()
         if isinstance(reads, LiveClient):
-            # Every value is from the same moment, and none of them was asked for.
-            values = await reads.read()
-            state = self._state(values)
-        else:
+            return await self._followed(reads)
+        try:
             raw = await reads.read(KEYS)
-            state = self._state(raw)
-            now, changes = self._clock(), self._changes
-            ran = raw.get("rbt")
-            # After a restart the moments that were read before are on another clock.
-            restarted = isinstance(ran, (int, float)) and ran < self._ran
-            self._ran = ran if isinstance(ran, (int, float)) else 0.0
-            if restarted or self._more_at is None or now - self._more_at >= MORE_EVERY:
-                self._more = await reads.read(MORE_KEYS)
-                self._more_at = now if changes == self._changes else None
-            values = {**self._more, **raw}
+        except (CannotConnectError, ResponseError):
+            await self._compare(None)
+            if self._live is None or not self.live:
+                raise
+            return await self._followed(self._live)
+        state = self._state(raw)
+        now, changes = self._clock(), self._changes
+        ran = raw.get("rbt")
+        # After a restart the moments that were read before are on another clock.
+        restarted = isinstance(ran, (int, float)) and ran < self._ran
+        self._ran = ran if isinstance(ran, (int, float)) else 0.0
+        if restarted or self._more_at is None or now - self._more_at >= MORE_EVERY:
+            self._more = await reads.read(MORE_KEYS)
+            self._more_at = now if changes == self._changes else None
+        values = {**self._more, **raw}
+        await self._compare(values)
+        if self._live is not None and self.live:
+            # The live connection came meanwhile, and what it has is newer than what was asked for.
+            return await self._followed(self._live)
+        return self._reading(state, values)
+
+    async def _followed(self, live: LiveClient) -> Reading:
+        """The charger as the live connection has it: every value from the same moment, and none
+        of them asked for."""
+        values = await live.read()
+        # What was asked for before is older than what a later reading over HTTP may show.
+        self._more_at = None
+        return self._reading(self._state(values), values)
+
+    def _reading(self, state: ChargerState, values: Mapping[str, object]) -> Reading:
         status = self._tracker.status(state)
         return Reading(state=state, status=status, car_connected=self._tracker.car_connected,
                        values=values)
@@ -301,6 +341,9 @@ class Charger:
     async def set_card_number(self, card: int, number: str) -> None:
         """Give a card its number, for a card that is not there to be learned.
 
+        That the charger said yes is all that is known afterwards. Over the live connection alone, a yes to the signed message around it is taken as a yes
+        when the charger says nothing of the value itself, and it is not read back.
+
         Args:
             card: which of the charger's cards, from 1.
             number: the number the card gives when it is read.
@@ -354,7 +397,10 @@ class Charger:
         until = self._clock() + TAKES
         while not done(now := await self._reads().read(keys)):
             if self._clock() >= until:
-                raise NotTakenError(what)
+                # A live connection is not known to send every change, so the charger is asked.
+                if not done(now := await self._sets.read(keys)):
+                    raise NotTakenError(what)
+                break
             await asyncio.sleep(LOOK_AGAIN)
         self._changes += 1
         self._more, self._more_at = {**self._more, **now}, self._sure_at
@@ -369,6 +415,8 @@ class Charger:
         """Tell the charger to do something.
 
         That it said yes is all that is known afterwards, but for a restart, which is waited for.
+        Over the live connection alone, a yes to the signed message around it is taken as a yes
+        when the charger says nothing of the value itself, and it is not read back.
 
         Raises:
             RefusedError: the charger said no.
@@ -423,6 +471,8 @@ class Charger:
 
         It has to be sent about every 5 seconds. Send a `grid` of 0 when no more will come, as the
         charger may go on with the last numbers.
+        Over the live connection alone, a yes to the signed message around it is taken as a yes
+        when the charger says nothing of the value itself, and it is not read back.
 
         Args:
             grid: taken from the grid; below 0 when power is fed in.

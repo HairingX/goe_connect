@@ -81,6 +81,10 @@ class SimulatedCharger:
         """Whether it takes a websocket connection; one that does not still answers over HTTP."""
         self.connections = 0
         """How many websocket connections it has taken."""
+        self.live_lacks: set[str] = set()
+        """Values it has over HTTP and never sends over the websocket."""
+        self.tells_changes = True
+        """Whether it sends a value that was set to those that follow it."""
         self._sockets: set[web.WebSocketResponse] = set()
         self._following: set[web.WebSocketResponse] = set()
         app = web.Application()
@@ -124,7 +128,8 @@ class SimulatedCharger:
             await (socket.send_str(frame) if isinstance(frame, str) else socket.send_bytes(frame))
 
     async def _tell(self, changes: Mapping[str, object]) -> None:
-        await self.send(json.dumps({"type": "deltaStatus", "status": changes}))
+        sent = {key: value for key, value in changes.items() if key not in self.live_lacks}
+        await self.send(json.dumps({"type": "deltaStatus", "status": sent}))
 
     async def _live(self, request: web.Request) -> web.StreamResponse:
         if not self.takes_connections:
@@ -181,7 +186,7 @@ class SimulatedCharger:
     async def _follow(self, socket: web.WebSocketResponse) -> None:
         """Send every value, in as many parts as it is set to, and each change from then on."""
         self._following.add(socket)
-        values = list(self.values.items())
+        values = [each for each in self.values.items() if each[0] not in self.live_lacks]
         size = -(-len(values) // self.parts)
         for part in range(self.parts):
             await socket.send_json({
@@ -205,7 +210,7 @@ class SimulatedCharger:
     async def _told(self, key: str, said: object) -> None:
         """Send what a value is after it was set, as a charger sends every change."""
         changed = "wifis" if key == "delw" else key
-        if said is True and changed in self.values:
+        if said is True and changed in self.values and self.tells_changes:
             await self._tell({changed: self.values[changed]})
 
     def _take(self, key: str, value: object) -> object:

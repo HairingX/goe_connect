@@ -167,14 +167,22 @@ this library's own choice.
 
 **Not known, and to be measured on a real charger before the websocket is relied on:**
 
-- Whether every value of `GET /api/status` is in `fullStatus`. The library reads a followed charger
-  from the websocket alone. `LiveClient.full_status_keys` names what the last one had.
+- Whether every value of `GET /api/status` is in `fullStatus`. Beside an HTTP client, `Charger`
+  therefore compares each new connection with what HTTP gives, and reads from it only when it lacks
+  none of those values; `Charger.live_lacks` names what it lacked. `LiveClient.full_status_keys`
+  names what the last full status had.
+- Whether every change of every value is sent as `deltaStatus`, also the counters that run all the
+  time, such as `rbt` and `lmsc`. The status, the moments worked out from those counters and the
+  wait for a restart lean on it. A setting that is not seen to be taken over the websocket is asked
+  for once over HTTP before it counts as not taken.
 - The longest silence of a healthy charger, with and without a car. If it is longer than 15 seconds,
   the library reconnects needlessly. `LiveClient.longest_silence` keeps it.
 - Which `requestId` the answer to a signed message carries. B's description shows the number
   itself, A found that an answer with `<number>sm` can come first and says nothing of the value, and
   C takes either. The library waits for the number itself; a yes with `sm` alone counts after 3
-  seconds, and `Charger.set` then still reads the value back. `LiveClient.writes_answered`,
+  seconds, and `Charger.set`, `set_car` and `set_rule` then still read the value back. What is not
+  read back - `Charger.run`, `set_card_number` and `send_power` - is then taken as done on that yes
+  alone, which matters only for a charger that is set over the websocket, without an HTTP client. `LiveClient.writes_answered`,
   `writes_answered_around` and `writes_unanswered` count which of them a charger does.
 - Binary frames. A reads them as MessagePack and C as JSON; B knows only text. The library reads a
   binary frame as JSON and counts what it cannot read in `LiveClient.not_understood`: a charger
