@@ -89,6 +89,10 @@ class SimulatedCharger:
         """Values it has over HTTP and never sends over the websocket."""
         self.tells_changes = True
         """Whether it sends a value that was set to those that follow it."""
+        self.synchronises = True
+        """Whether it finds its time server, when that is turned on after having been off. It then
+        says so in one answer, as a charger does for part of a second."""
+        self._synchronised = False
         self._sockets: set[web.WebSocketResponse] = set()
         self._following: set[web.WebSocketResponse] = set()
         app = web.Application()
@@ -238,6 +242,8 @@ class SimulatedCharger:
         if key == "delw" and key not in self.ignores:
             cast(list[dict[str, object]], self.values["wifis"])[cast(int, value)]["ssid"] = ""
         if said is True and key not in self.ignores | NOT_KEPT:
+            if key == "tse" and value is True and self.values.get(key) is False:
+                self._synchronised = self.synchronises
             self.values[key] = self._kept(key, value)
         return said
 
@@ -284,5 +290,7 @@ class SimulatedCharger:
         if keys is None:
             return web.json_response(self.values)
         found = {key: self.values[key] for key in keys if key in self.values}
+        if self._synchronised and "tsss" in found:
+            self._synchronised, found["tsss"] = False, 1
         lacks = self.refuses_unknown and len(found) < len(keys)
         return web.json_response(found, status=400 if lacks else 200)

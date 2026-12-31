@@ -8,7 +8,8 @@ def test_all_of_a_known_charger_is_understood() -> None:
     assert lacking(example_values()) == (
         "activation_timeout", "tamper_protection", "ocpp_stop_at_restart", "cloud_api", "local_api_over_wifi", "local_api_login",
         "wifi_enabled", "iso_15118", "hotspot_name",
-        "ocpp_tariff_text", "wifi_channel",
+        "ocpp_tariff_text", "wifi_channel", "host_name", "country", "unbalanced_load_limited",
+        "unbalanced_load_limit", "unbalanced_load_limit_power", "relay_feedback",
         "adapter_current_limit", "solar_current_limit", "total_calibrated_energy",
         "session_calibrated_energy", "failsafe", "failsafe_current", "failsafe_countdown")
 
