@@ -164,6 +164,17 @@ known = known.with_newer(await fetch_tariffs(session))   # go-e's present list, 
   those already known with `with_newer()`: a tariff go-e has taken off its list stays, as a charger
   can still be set to it.
 
+## The charger's clock
+
+The charger plans the cheap hours by its own clock.
+
+- `Charger.clock_ahead()` asks how many seconds it is ahead of this computer's. It always asks over
+  HTTP when there is a `GoeClient`, so it also tells whether the HTTP API answers.
+- `Charger.sync_clock()` lets the charger set it from its time server now, which needs the internet.
+  It returns whether the charger was seen to say so, which it does for part of a second only: False
+  does not mean that it failed.
+- The action `set_clock` writes this computer's time to it, without the internet.
+
 ## Finding out what a value means
 
 A charger has more values than are understood here. `Charger.read_everything()` gives them all, and:

@@ -47,7 +47,7 @@ def test_every_name_is_used_once() -> None:
 def test_go_e_names_every_value_that_is_used() -> None:
     # Others have seen these on a charger, or they are in go-e's oldest documentation.
     assert {one.key for one in (*ALL, *PRIVATE_TEXTS, *ACTIONS, *DETAILS)} - NAMED == {
-        "cae", "hws", "wen", "wan", "wak"}
+        "cae", "hws", "wen", "wan", "wak", "cy", "ule", "ula"}
 
 
 def test_what_most_owners_use() -> None:
@@ -76,7 +76,7 @@ def test_what_is_private_is_not_among_what_is_shown() -> None:
     assert {one.key for one in ALL if one.key in PRIVATE} == {"fna", "cards", "ocpptt", "wan"}
     # Of these only how many, a channel, or an error's text without any user and password is given.
     assert {one.key for one in DETAILS if one.key in PRIVATE} == {
-        "cards", "ccw", "scan", "ctrls", "mlr", "ocpple", "cle", "dsrc"}
+        "cards", "ccw", "scan", "ctrls", "mlr", "ocpple", "cle", "dsrc", "host"}
 
 
 @pytest.mark.parametrize("setting", ALL, ids=lambda one: one.name)
@@ -265,7 +265,8 @@ def test_every_detail_is_read_or_not_given(detail: Detail) -> None:
         # A moment of 0 is never.
         assert inner in (None, 0) or not detail.exists(raw)
     else:
-        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str, Kind.TEXT: str}.get(
+        assert isinstance(value, {Kind.YES_NO: bool, Kind.CHOICE: str, Kind.TEXT: str,
+                                   Kind.CLOCK: str}.get(
             detail.kind, float))
 
 

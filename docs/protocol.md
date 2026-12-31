@@ -111,6 +111,25 @@ go-eCharger-API-v2.
 - `cmse` is called read-only in go-e's lists, which also say what setting it does; another integration
   sets it.
 
+### The clock (measured 2026-12-31, go-eCharger_V5, firmware 59.4)
+
+- With `tse` true the charger sets its clock from a time server once an hour. `tsss` is then 1 for
+  part of a second and 0 all the rest of the time, so 0 does not say that it failed. The websocket
+  sent the 1 in 14 of 14 of the charger's own hourly and app-started times, and in none of 3 that
+  were started as below: it can be left out.
+- Writing `tse` false, and true once it is read back as false, makes it do so within 0.5 to 3.6
+  seconds: `tsss` was seen as 1 in 8 of 10 tries when it was read about six times a second. Writing `tse` true
+  when it is true already does nothing, nor does writing `utc`. What go-e's app sends is not known.
+
+### The country (go-e's app 2026-12, not in go-e's lists)
+
+- The app calls `cy` the country, `ule` whether the uneven load of the phases is limited, `ula` the
+  limit, and `ulu` whether that is in ampere. Choosing a country in the app shows its limit beside
+  it, such as 6 A for Denmark. A go-eCharger_V5 with firmware 59.4 gives the four over the websocket
+  and not over HTTP. The form of `cy`, and the unit of `ula` when `ulu` is false, are not known yet.
+- The app's "Maximum 1-phase charging current" is `la1`: the most a single-phase adapter gets (by
+  its description; not seen being sent). Its "Cable Type" is a fixed text, "Type-2".
+
 ### Not set, and why
 
 | Values | Why |

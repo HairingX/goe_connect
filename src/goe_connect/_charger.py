@@ -6,7 +6,9 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from time import monotonic
+from time import time as seconds_since_1970
 from typing import cast
 
 from ._cars import KEY as CAR_KEY
@@ -31,6 +33,7 @@ from ._settings import (
     ALL,
     NUMBERS,
     RULES,
+    SWITCHES,
     Action,
     NotPossibleError,
     Setting,
@@ -41,6 +44,7 @@ from ._status import ChargingStatus, StatusTracker
 
 MORE_KEYS = tuple(sorted(
     {CAR_KEY, FIRMWARE_KEY, RULES, *(one.key for one in (*ALL, *DETAILS)),
+     *(one.only_when[0] for one in DETAILS if one.only_when),
      *(one.either.key for one in ALL if one.either),
      *(one.either for one in DETAILS if one.either),
      *(str(place[0]) for one in ACTIONS for place in one.known_by or ((one.key,),))} - set(KEYS)))
@@ -60,10 +64,16 @@ EVERY_CHARGER = "rbt"
 
 NETWORKS = "wifis"
 
+INTERNET_TIME = next(one for one in SWITCHES if one.name == "internet_time")
+"""Whether the charger sets its clock from a time server."""
+
 LOWEST_CURRENT = next(one for one in NUMBERS if one.name == "min_current")
 
 TAKES = 5.0
 """Seconds a charger gets to show that it has taken a setting."""
+
+LOOK_FOR_SYNC = 0.1
+"""Seconds between looking whether it says that its clock is set, which it does only shortly."""
 
 LOOK_AGAIN = 0.5
 """Seconds between looking whether it has."""
@@ -84,6 +94,13 @@ with firmware 59.4 did not send while it charged (seen 2026-12-30)."""
 
 CHECK_LATER = 30.0
 """Seconds until a comparison that got no answer over HTTP is tried again."""
+
+SYNCHRONISES = 6.0
+"""Seconds a charger gets to set its clock from a time server. It took 0.5 to 3.6 seconds on a
+go-eCharger_V5 with firmware 59.4 (measured 2026-12-31)."""
+
+SYNCHRONISED = 1
+"""What the charger says for part of a second when it has set its clock."""
 
 RESTARTS = 120.0
 """Seconds a charger gets to start again."""
@@ -467,6 +484,63 @@ class Charger:
             await self._sets.write(values)
             await self._taken(tuple(values), lambda now: all(
                 now.get(key) == value for key, value in values.items()), "car")
+
+    async def sync_clock(self) -> bool:
+        """Let the charger set its clock from its time server now, which needs the internet.
+
+        It does so when the time server is turned on, so it is turned off and on again. A charger
+        that had it off has it off afterwards too.
+
+        Returns:
+            Whether the charger was seen to say that its clock is set. It says so for part of a
+            second, which is missed about one time in four, so False does not mean that it failed.
+
+        Raises:
+            NotPossibleError: the charger has no time server to set its clock from.
+            RefusedError, NotTakenError, CannotConnectError, ResponseError: as for `set`.
+        """
+        before = INTERNET_TIME.read(await self._sets.read((INTERNET_TIME.key, EVERY_CHARGER)))
+        if before is None:
+            raise NotPossibleError(INTERNET_TIME.name, "not_there")
+        try:
+            await self.set(INTERNET_TIME, False)
+        finally:
+            # Also when it was not seen to be off: it is not left without its time server.
+            await self.set(INTERNET_TIME, True)
+        try:
+            return await self._synchronised()
+        finally:
+            if not before:
+                await self.set(INTERNET_TIME, False)
+
+    async def _synchronised(self) -> bool:
+        """Look for the charger to say that its clock is set."""
+        until = self._clock() + SYNCHRONISES
+        while self._clock() < until:
+            with suppress(CannotConnectError, ResponseError):
+                if (await self._sets.read(("tsss", EVERY_CHARGER))).get("tsss") == SYNCHRONISED:
+                    return True
+            await asyncio.sleep(LOOK_FOR_SYNC)
+        return False
+
+    async def clock_ahead(self) -> float | None:
+        """How many seconds the charger's clock is ahead of this computer's; below 0 when it is
+        behind. None when it does not tell its time.
+
+        The charger is asked, also while it is followed live, so that this also tells whether its
+        HTTP API answers. Its clock is compared with the middle of the time the answer took.
+
+        Raises:
+            CannotConnectError, ResponseError: as for `update`.
+        """
+        asked = seconds_since_1970()
+        told = (await self._sets.read(("utc", EVERY_CHARGER))).get("utc")
+        middle = (asked + seconds_since_1970()) / 2
+        try:
+            clock = datetime.fromisoformat(told) if isinstance(told, str) else None
+        except ValueError:
+            return None
+        return None if clock is None else clock.replace(tzinfo=UTC).timestamp() - middle
 
     async def _silent(self, what: str) -> None:
         """Wait until the charger no longer answers with its values."""

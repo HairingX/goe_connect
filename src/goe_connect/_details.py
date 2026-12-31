@@ -18,6 +18,10 @@ CREDENTIALS = re.compile(r"://[^\s/@]*@")
 """The user and password of an address."""
 
 
+CLOCK = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d)")
+"""The start of a time as the charger writes it: 2026-12-31T11:38:47.296 +01:00."""
+
+
 class Kind(StrEnum):
     """What sort of value a detail is."""
 
@@ -31,6 +35,8 @@ class Kind(StrEnum):
     """How many there are in a list."""
     SINCE_START = "since_start"
     """A moment, in milliseconds after the charger started."""
+    CLOCK = "clock"
+    """The date and the time on the charger's clock, to the minute."""
 
 
 @dataclass(frozen=True, kw_only=True, match_args=False)
@@ -49,6 +55,8 @@ class Detail:
     """The key a charger without this value has it under instead."""
     choices: tuple[tuple[str, int], ...] = ()
     """The names of a choice's numbers."""
+    only_when: tuple[str, bool] | None = None
+    """Another value and what it is while this one is meant so. Else this one has no value."""
 
     def _place(self, raw: Raw) -> _Any:
         """Where this charger gives it."""
@@ -68,7 +76,12 @@ class Detail:
     def read(self, raw: Raw) -> float | bool | str | None:
         """The value as a person reads it, a moment as seconds since it; None when it is not
         given or not in a form that is known."""
+        if self.only_when is not None and raw.get(self.only_when[0]) is not self.only_when[1]:
+            return None
         value = self._place(raw).read(raw)
+        if self.kind is Kind.CLOCK:
+            return f"{found[1]} {found[2]}" if isinstance(value, str) and (
+                found := CLOCK.match(value)) else None
         if self.kind is Kind.CHARGING_TIME:
             return _charging_time(value, raw.get("rbt"))
         if self.kind is Kind.YES_NO:
@@ -156,13 +169,23 @@ DETAILS: tuple[Detail, ...] = (
     *(Detail(name=name, key=key, kind=Kind.TEXT) for name, key in {
         "network_route": "nif", "solar_data_source": "dsrc", "mqtt_error": "mlr",
         "ocpp_error": "ocpple", "cloud_error": "cle"}.items()),
+    Detail(name="host_name", key="host", either="hsta", kind=Kind.TEXT),
+    Detail(name="local_time", key="loc", kind=Kind.CLOCK),
+    # The country chosen in go-e's app, and how unevenly it may load the phases there. go-e names
+    # these four in its app and not in its lists, and a go-eCharger_V5 with firmware 59.4 only
+    # gives them over the live connection (seen 2026-12-31).
+    Detail(name="country", key="cy", kind=Kind.TEXT),
+    Detail(name="unbalanced_load_limited", key="ule", kind=Kind.YES_NO),
+    Detail(name="unbalanced_load_limit", key="ula", unit="A", only_when=("ulu", True)),
+    Detail(name="unbalanced_load_limit_power", key="ula", only_when=("ulu", False)),
     *_numbers("A", temperature_current_limit="amt", load_balancing_current="loa",
               solar_current_change="deltaa"),
     Detail(name="size", key="var", unit="kW"),
     *_numbers("W", solar_power_change="deltap", highest_power="mmp", average_power="tpa", grid_power="pgrid", solar_power="ppv",
               battery_power="pakku", average_grid_power="pvopt_averagePGrid",
               average_solar_power="pvopt_averagePPv", average_battery_power="pvopt_averagePAkku"),
-    *_numbers(None, phases_in_use="pnp", activated_by="trx", digital_input_states="din", wifi_errors="wsc"),
+    *_numbers(None, phases_in_use="pnp", activated_by="trx", digital_input_states="din", wifi_errors="wsc",
+              relay_feedback="rfb"),
     Detail(name="last_card", key="lrc", offset=1),
     Detail(name="charging_time", key="cdi", kind=Kind.CHARGING_TIME, unit="s"),
     *(Detail(name=name, key="cll", path=(inside,), unit="A") for name, inside in (
