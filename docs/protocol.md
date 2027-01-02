@@ -126,7 +126,19 @@ go-eCharger-API-v2.
 - The app calls `cy` the country, `ule` whether the uneven load of the phases is limited, `ula` the
   limit, and `ulu` whether that is in ampere. Choosing a country in the app shows its limit beside
   it, such as 6 A for Denmark. A go-eCharger_V5 with firmware 59.4 gives the four over the websocket
-  and not over HTTP. The form of `cy`, and the unit of `ula` when `ulu` is false, are not known yet.
+  and not over HTTP. The unit of `ula` when `ulu` is false is not known yet.
+- `cy` is a word in small letters: that charger gives `denmark` (measured). The app has the words
+  `austria`, `belgium`, `bulgaria`, `croatia`, `cyprus`, `czech_republic`, `denmark`, `finland`,
+  `france`, `germany`, `greece`, `hungary`, `ireland`, `italy`, `luxembourg`, `netherlands`,
+  `new_zealand`, `northern_ireland`, `norway`, `poland`, `portugal`, `romania`, `slovakia`,
+  `slovenia`, `spain`, `sweden`, `switzerland`, `turkiye`, `uk` and `default` (by its texts).
+  `australia` is in one of its lists only, and its choice of a country lacks `northern_ireland` and
+  `default`. Which of them a firmware takes is not known.
+- **`cy` is only read here, as it is not the whole of a country.** The app says "Select a country to
+  pre-configure the appropriate grid settings", and has presets by country for the uneven load, the
+  delays and the reconnection to the grid. Set alone, it could leave the limits of the grid at
+  another country's. Not known: whether `cy` can be set over the local API, which values the app
+  sets with it and to what, and whether that takes the technician's password.
 - The app's "Maximum 1-phase charging current" is `la1`: the most a single-phase adapter gets (by
   its description; not seen being sent). Its "Cable Type" is a fixed text, "Type-2".
 
